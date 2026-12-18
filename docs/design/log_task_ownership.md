@@ -1,75 +1,103 @@
 # Log Task and Memory Ownership
 
-## Purpose
+## 1. Purpose
 
-This document describes how LogForge creates, represents,
-and destroys dynamically allocated log-processing tasks.
+This document describes how LogForge creates, represents, and destroys one dynamically allocated log-processing task. It defines the memory ownership contract needed before tasks can safely be transferred between a producer, a queue, and worker threads.
 
-## Data Structures
+## 2. Data structures
 
-### log_record_t
+The current design uses:
 
-Represents the parsed contents of a log record.
+```c
+typedef struct {
+    const char *timestamp;
+    log_level_t level;
+    const char *service;
+    const char *message;
+} log_record_t;
 
-Its string members point into an input buffer and do not
-independently own memory.
+typedef struct {
+    char *buffer;
+    log_record_t record;
+} log_task_t;
+```
 
-### log_task_t
+`log_task_t` owns `buffer`. The string members of `record` are non-owning pointers into that buffer. They must not be freed individually.
 
-Contains:
+## 3. Creation and allocations
 
-- A dynamically allocated input buffer.
-- A parsed log_record_t structure.
+`create_log_task(const char *input)` performs these steps:
 
-The task owns the input buffer.
+1. Reject a null input pointer.
+2. Allocate one `log_task_t` object.
+3. Compute the input length with `strlen()`.
+4. Allocate `input_length + 1` bytes for the task buffer.
+5. Copy the input, including its terminating null byte, using `memcpy()`.
+6. Parse the owned buffer into `task->record`.
+7. Return the task pointer on success.
 
-## Memory Allocation
+There are two independent dynamic allocations on the successful path: the task structure and its input buffer. The parser itself performs no dynamic allocation.
 
-Task creation performs two allocations:
+The input must be a valid null-terminated C string. `create_log_task()` does not mutate the caller's original input.
 
-1. Allocation of the log_task_t structure.
-2. Allocation of the input buffer.
+## 4. Ownership after creation
 
-The input is copied into the buffer using memcpy().
+When `create_log_task()` succeeds, ownership of the returned task belongs to its caller. The caller is responsible for eventually calling `destroy_log_task()` or transferring ownership through a documented API.
 
-The parser modifies the copied buffer in place.
+When creation fails, the function returns `NULL` and releases any allocations it made before failing.
 
-## Ownership Lifecycle
+## 5. Destruction
 
-| Stage | Owner |
-|---|---|
-| Before creation | No task exists |
-| After successful creation | Caller |
-| After successful queue insertion | Queue |
-| After dequeue | Worker |
-| After processing | Worker destroys task |
+`destroy_log_task()` accepts `NULL`. For a non-null task it frees:
 
-If queue insertion fails, ownership remains with the caller.
+1. `task->buffer`;
+2. `task` itself.
 
-## Destruction
+The buffer is freed first because the task structure contains the pointer to it. The fields `record.timestamp`, `record.service`, and `record.message` must not be passed to `free()` because they point into the buffer allocation rather than to independent allocations.
 
-destroy_log_task() releases:
+## 6. Object lifetime
 
-1. The input buffer.
-2. The log_task_t structure.
+The task, its buffer, and all record string pointers remain valid until `destroy_log_task()` is called. After destruction, the task pointer and every pointer into its buffer are invalid and must not be used.
 
-Individual record fields must not be freed because they
-point into the same input buffer.
+The caller must not destroy a task while another part of the program is reading it.
 
-## Error Handling
+## 7. Planned producer-queue-worker ownership transfer
 
-Task creation returns NULL when:
+The intended future lifecycle is:
 
-- Input is NULL.
-- Memory allocation fails.
-- Parsing fails.
+```text
+Producer creates task
+        |
+        v
+Producer owns task
+        |
+        | successful queue insertion (future API contract)
+        v
+Queue owns task
+        |
+        | worker removes task
+        v
+Worker owns task
+        |
+        | processing completes
+        v
+Worker destroys task
+```
 
-Any allocations made before a failure are released.
+This transfer is a design target, not current implemented behaviour: the production task queue and worker pool have not yet been integrated. The queue API must define whether a successful push transfers ownership. If insertion fails, the producer must retain ownership and destroy the task or retry according to the caller's policy. A worker becomes responsible for destruction only after it has successfully retrieved ownership of the task.
 
-## Current Limitations
+## 8. Concurrency considerations
 
-- Input must be a valid null-terminated C string.
-- Input must contain one log record without a trailing newline.
-- Severity comparisons are case-sensitive.
-- File reading is not implemented yet.
-- Queue integration is not implemented yet.
+Independent task buffers allow a producer to create a new task without overwriting the contents of an earlier task. A task must nevertheless have a single clear owner during its lifecycle. No thread may read a task after it has been destroyed, and the producer must not modify a task after transferring it to the queue.
+
+The current task functions have no shared mutable global state, but full concurrent behaviour will be verified when queue and thread-pool integration is implemented.
+
+## 9. Error handling
+
+`create_log_task()` returns `NULL` for a null input, allocation failure, or parse failure. On any failure after the task structure has been allocated, cleanup must release all allocations already acquired.
+
+## 10. Current limitations
+
+- The input is a null-terminated string; this API does not accept an explicit input length.
+- The task buffer is sized to the input string; file reading and maximum-record policies are not implemented yet.
+- Task queue insertion, worker ownership, cancellation, and shutdown behaviour are not implemented yet.
