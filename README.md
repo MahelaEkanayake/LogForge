@@ -116,8 +116,10 @@ Test executables and application build products are placed under `build/`, which
 - [Log parser design](docs/design/log_parser.md)
 - [Log task and memory ownership](docs/design/log_task_ownership.md)
 - [Log reader design](docs/design/log_reader.md)
+- [Task queue design (M3.2 sequential implementation)](docs/design/task_queue.md)
 - [M1 test plan](docs/testing/m1_test_plan.md)
 - [M2 test plan](docs/testing/m2_test_plan.md)
+- [M3.2 task queue test plan](docs/testing/task_queue_test_plan.md)
 - [ADR-001: In-place parsing](docs/decisions/ADR-001-in-place-parsing.md)
 - [ADR-002: Task-owned input buffer](docs/decisions/ADR-002-task-owned-input-buffer.md)
 - [ADR-003: Dynamic file reader](docs/decisions/ADR-003-dynamic-file-reader.md)
@@ -128,7 +130,7 @@ Test executables and application build products are placed under `build/`, which
 |---|---|---|
 | M1 | Log records, parser, task creation, and ownership | Completed |
 | M2 | File reader and dynamic input handling | Completed |
-| M3 | Reusable bounded task queue | Planned |
+| M3 | Reusable bounded task queue | In progress (M3.2 sequential queue implemented; synchronization pending) |
 | M4 | Configurable POSIX thread pool | Planned |
 | M5 | Sequential and parallel log processing | Planned |
 | M6 | Per-worker statistics and aggregation | Planned |
