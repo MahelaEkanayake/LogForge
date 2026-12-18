@@ -1,8 +1,8 @@
 # LogForge
 
-**LogForge** is a C-based, multithreaded log analytics engine. The project is being developed as a systems-programming exercise in C, Linux, POSIX threads, memory management, concurrency, testing, and performance engineering.
+**LogForge** is a C-based log analytics engine under development, with planned sequential and multithreaded processing capabilities. The project is being developed as a systems-programming exercise in C, Linux, POSIX threads, memory management, concurrency, testing, and performance engineering.
 
-> **Project status:** M1 (reusable log parsing and task management) is in progress. The parser and task APIs have been designed; execution of the tests and the M1 milestone commit are still pending confirmation.
+> **Project status:** M1 (reusable log parsing and task management) is implemented, tested, and documented. The parser and task test suites pass with strict compiler warnings, AddressSanitizer, and UndefinedBehaviorSanitizer. The application entry point is still a development placeholder; file ingestion, the task queue, the worker pool, and end-to-end analytics have not yet been implemented.
 
 ## Goals
 
@@ -37,7 +37,7 @@ The current parser supports the uppercase severity values `DEBUG`, `INFO`, `WARN
 - GCC (or another C11-compatible compiler)
 - Linux
 - POSIX threads (`pthreads`) for the planned worker pool
-- GNU Make (planned for the application build)
+- GNU Make for the application build
 
 ## Repository layout
 
@@ -46,15 +46,15 @@ LogForge/
 ├── include/       # Public interfaces and shared types
 ├── src/           # Application implementation
 ├── tests/         # Unit and integration tests
-├── experiments/  # Standalone learning exercises
+├── experiments/   # Standalone learning exercises
 ├── docs/          # Design, testing, and engineering documentation
 ├── benchmarks/    # Benchmark tools and recorded results
-└── Makefile       # Planned project build entry point
+└── Makefile       # Application build rules
 ```
 
-The exact set of files will grow as milestones are implemented. Experiments are kept separate from production application code.
+The exact set of files will grow as milestones are implemented. Experiments are kept separate from production application code. The current `src/main.c` only prints a development-environment initialization message; it is not yet the log-processing application.
 
-## M1: reusable parsing and task management
+## M1: reusable parsing and task management — completed
 
 M1 introduces these components:
 
@@ -64,9 +64,21 @@ M1 introduces these components:
 - `log_task_t`: owns an independent copy of the input line and contains the parsed record.
 - `create_log_task()` / `destroy_log_task()`: create and release task-owned memory.
 
+### Build the application placeholder
+
+Run these commands from the repository root:
+
+```bash
+make clean
+make
+./build/logforge
+```
+
+The current executable prints a development-environment initialization message. Building it does not yet run log analytics.
+
 ### Build and run M1 tests
 
-Run these commands from the repository root after the corresponding source and test files have been created:
+Run these commands from the repository root:
 
 ```bash
 gcc -Wall -Wextra -Wpedantic -Werror -std=c11 \
@@ -82,17 +94,27 @@ gcc -Wall -Wextra -Wpedantic -Werror -std=c11 \
 /tmp/test_log_task
 ```
 
-Run the task test with AddressSanitizer and UndefinedBehaviorSanitizer:
+### Run both test suites with sanitizers
 
 ```bash
-gcc -Wall -Wextra -Wpedantic -std=c11 -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -Iinclude src/log_parser.c src/log_task.c tests/test_log_task.c \
-    -o /tmp/test_log_task_asan
-/tmp/test_log_task_asan
+gcc -Wall -Wextra -Wpedantic -Werror -std=c11 \
+    -g -fsanitize=address,undefined \
+    -fno-omit-frame-pointer \
+    -Iinclude src/log_parser.c tests/test_log_parser.c \
+    -o /tmp/test_log_parser_san
+ASAN_OPTIONS=detect_leaks=1 /tmp/test_log_parser_san
 ```
 
-The expected test behaviour and coverage are described in [the M1 test plan](docs/testing/m1_test_plan.md). These commands are manual test commands at this stage; a unified Makefile test target will be added in a later build-system milestone.
+```bash
+gcc -Wall -Wextra -Wpedantic -Werror -std=c11 \
+    -g -fsanitize=address,undefined \
+    -fno-omit-frame-pointer \
+    -Iinclude src/log_parser.c src/log_task.c tests/test_log_task.c \
+    -o /tmp/test_log_task_san
+ASAN_OPTIONS=detect_leaks=1 /tmp/test_log_task_san
+```
+
+The M1 parser and task test suites, including these sanitizer builds, were executed successfully on 2026-12-18. See [the M1 test plan](docs/testing/m1_test_plan.md) for the test matrix and verification record. These are manual test commands; the Makefile does not yet provide a unified test target.
 
 ## Architecture and design documentation
 
@@ -102,18 +124,19 @@ The expected test behaviour and coverage are described in [the M1 test plan](doc
 - [M1 test plan](docs/testing/m1_test_plan.md)
 - [ADR-001: In-place parsing](docs/decisions/ADR-001-in-place-parsing.md)
 - [ADR-002: Task-owned input buffer](docs/decisions/ADR-002-task-owned-input-buffer.md)
+- [Complete documentation index](docs/README.md)
 
 ## Development roadmap
 
 | Milestone | Scope | Status |
 |---|---|---|
-| M1 | Log records, parser, dynamic task creation and ownership | In progress |
+| M1 | Log records, parser, dynamic task creation and ownership | Completed |
 | M2 | File reader and dynamic input handling | Planned |
 | M3 | Reusable bounded task queue | Planned |
 | M4 | Configurable POSIX thread pool | Planned |
 | M5 | Sequential and parallel log processing | Planned |
 | M6 | Per-worker statistics and aggregation | Planned |
-| M7 | Tests, error handling, debugging and sanitizers | Planned / ongoing throughout |
+| M7 | Tests, error handling, debugging and sanitizers | Ongoing throughout |
 | M8 | Benchmarking and performance analysis | Planned |
 | M9 | Build, release, and complete engineering documentation | Planned |
 
