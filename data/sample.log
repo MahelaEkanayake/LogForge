@@ -1,8 +1,8 @@
-2026-12-15T09:00:00Z INFO auth-service User login successful
-2026-12-15T09:00:01Z ERROR payment-service Payment authorization failed
-2026-12-15T09:00:02Z WARN api-gateway Slow response detected
-2026-12-15T09:00:03Z ERROR database-service Connection timeout
-2026-12-15T09:00:04Z INFO auth-service User logout successful
-2026-12-15T09:00:05Z ERROR payment-service Transaction processing failed
-2026-12-15T09:00:06Z DEBUG api-gateway Request received
-2026-12-15T09:00:07Z WARN database-service High query latency
+2026-12-15T09:00:00Z|INFO|auth-service|User login successful
+2026-12-15T09:00:01Z|ERROR|payment-service|Payment authorization failed
+2026-12-15T09:00:02Z|WARNING|api-gateway|Slow response detected
+2026-12-15T09:00:03Z|ERROR|database-service|Connection timeout
+2026-12-15T09:00:04Z|INFO|auth-service|User logout successful
+2026-12-15T09:00:05Z|ERROR|payment-service|Transaction processing failed
+2026-12-15T09:00:06Z|DEBUG|api-gateway|Request received
+2026-12-15T09:00:07Z|WARNING|database-service|High query latency

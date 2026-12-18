@@ -14,6 +14,8 @@ This plan describes how to verify the M1 parser and dynamic task-management comp
 
 ## 3. Build and execute tests
 
+The repository now provides unified regression targets. From the repository root, use `make test` to build and run the parser, task, and reader suites, or `make test-sanitize` to run all three with AddressSanitizer and UndefinedBehaviorSanitizer. The isolated commands below remain available when only the M1 parser or task suite needs to be run.
+
 ### Parser tests
 
 ```bash
