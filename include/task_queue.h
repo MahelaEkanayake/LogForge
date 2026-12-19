@@ -5,12 +5,7 @@
 
 #include "log_task.h"
 
-/*
- * Opaque bounded FIFO queue of log_task_t pointers.
- *
- * M3.2 implementation note: this version is sequential and is NOT thread-safe.
- * Mutex and condition-variable synchronization will be added in a later stage.
- */
+/* Opaque bounded FIFO queue of log_task_t pointers. */
 typedef struct task_queue task_queue_t;
 
 typedef enum {
@@ -19,14 +14,16 @@ typedef enum {
     TASK_QUEUE_EMPTY,
     TASK_QUEUE_INVALID_ARGUMENT,
     TASK_QUEUE_NO_MEMORY,
-    TASK_QUEUE_OUTPUT_NOT_EMPTY
+    TASK_QUEUE_OUTPUT_NOT_EMPTY,
+    TASK_QUEUE_SYNC_ERROR,
+    TASK_QUEUE_CLOSED
 } task_queue_status_t;
 
 /*
- * Create a bounded queue.
+ * Create a bounded FIFO queue.
  *
- * capacity must be greater than zero. queue_out must point to NULL.
- * On success, the caller owns the returned queue and must eventually destroy it.
+ * capacity must be greater than zero and queue_out must point to NULL.
+ * On success, the caller owns the queue and must eventually destroy it.
  */
 task_queue_status_t task_queue_create(
     size_t capacity,
@@ -34,11 +31,10 @@ task_queue_status_t task_queue_create(
 );
 
 /*
- * Insert a non-NULL task.
+ * Nonblocking insertion.
  *
- * On success, ownership transfers from the caller to the queue.
- * On failure (including TASK_QUEUE_FULL), the caller retains ownership.
- * A task pointer must not be inserted into a queue more than once.
+ * On success, ownership transfers to the queue. On failure, the caller
+ * retains ownership. A NULL task is rejected. A closed queue rejects pushes.
  */
 task_queue_status_t task_queue_try_push(
     task_queue_t *queue,
@@ -46,28 +42,56 @@ task_queue_status_t task_queue_try_push(
 );
 
 /*
- * Remove the oldest task.
- *
- * task_out must point to NULL. On success, ownership transfers from the queue
- * to the caller, who must eventually call destroy_log_task().
- * The queue is unchanged when the operation fails.
+ * Blocking insertion. Waits while the queue is full and open.
+ * If the queue closes before insertion, returns TASK_QUEUE_CLOSED and
+ * ownership remains with the caller.
+ */
+task_queue_status_t task_queue_push(
+    task_queue_t *queue,
+    log_task_t *task
+);
+
+/*
+ * Nonblocking removal. Returns TASK_QUEUE_EMPTY when empty and open,
+ * or TASK_QUEUE_CLOSED when closed and empty. task_out must point to NULL.
+ * On success, ownership transfers to the caller.
  */
 task_queue_status_t task_queue_try_pop(
     task_queue_t *queue,
     log_task_t **task_out
 );
 
-/* Return the number of queued tasks, or zero for a NULL queue. */
-size_t task_queue_size(const task_queue_t *queue);
+/*
+ * Blocking removal. Waits while the queue is empty and open.
+ * After close, queued tasks can still be drained; once empty, returns
+ * TASK_QUEUE_CLOSED. task_out must point to NULL.
+ */
+task_queue_status_t task_queue_pop(
+    task_queue_t *queue,
+    log_task_t **task_out
+);
 
-/* Return the queue capacity, or zero for a NULL queue. */
+/*
+ * Permanently close the queue, reject future pushes, and wake all waiters.
+ * Repeated calls are safe. Consumers may drain tasks already queued.
+ */
+task_queue_status_t task_queue_close(task_queue_t *queue);
+
+/* Retrieve current size under mutex protection; size_out must be non-NULL. */
+task_queue_status_t task_queue_size(
+    task_queue_t *queue,
+    size_t *size_out
+);
+
+/* Capacity is immutable after creation. The queue must remain alive. */
 size_t task_queue_capacity(const task_queue_t *queue);
 
 /*
  * Destroy the queue and all tasks still owned by it.
- * Tasks already removed by task_queue_try_pop() are not affected.
+ * The caller must close the queue and join every thread that could access
+ * it before destruction. No thread may be waiting on its condition variables.
  * Passing NULL is safe.
  */
-void task_queue_destroy(task_queue_t *queue);
+task_queue_status_t task_queue_destroy(task_queue_t *queue);
 
 #endif

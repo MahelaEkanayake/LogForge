@@ -1,59 +1,122 @@
-# Task Queue Design — M3.2
+# Bounded Task Queue Design — M3
 
-## Scope
+## Scope and status
 
-This document describes the first, sequential implementation of the bounded FIFO task queue. It uses a circular buffer of `log_task_t *` entries. **This M3.2 implementation is not thread-safe.** A mutex and condition variables will be introduced in a later stage before the queue is shared between producer and consumer threads.
+The M3 task queue is a bounded FIFO queue of `log_task_t *` pointers. It uses a circular buffer protected by a POSIX mutex and two condition variables. It supports both nonblocking (`try_`) and blocking operations, as well as permanent closure and graceful draining.
+
+The queue is implemented and tested as a reusable component. It is not yet wired into `src/main.c` as an end-to-end log-processing pipeline; producer/worker application integration belongs to subsequent work.
 
 ## Public interface
 
-The public interface is declared in `include/task_queue.h`. The implementation structure is opaque to callers.
+The opaque public type and API are declared in `include/task_queue.h`.
 
-- `task_queue_create()` allocates a queue with a fixed, non-zero capacity.
-- `task_queue_try_push()` inserts a non-NULL task immediately, or returns `TASK_QUEUE_FULL`.
-- `task_queue_try_pop()` removes the oldest task immediately, or returns `TASK_QUEUE_EMPTY`.
-- `task_queue_size()` and `task_queue_capacity()` report queue state.
-- `task_queue_destroy()` destroys tasks still owned by the queue and releases its storage.
+- `task_queue_create(capacity, &queue)` creates a queue with a fixed, non-zero capacity.
+- `task_queue_try_push(queue, task)` attempts an immediate insertion.
+- `task_queue_push(queue, task)` blocks while the queue is full and open.
+- `task_queue_try_pop(queue, &task)` attempts an immediate removal.
+- `task_queue_pop(queue, &task)` blocks while the queue is empty and open.
+- `task_queue_close(queue)` permanently closes the queue and wakes all waiters.
+- `task_queue_size(queue, &size)` reads the current size under the mutex.
+- `task_queue_capacity(queue)` returns the immutable capacity.
+- `task_queue_destroy(queue)` destroys remaining queued tasks and synchronization resources.
 
-## Circular-buffer state
+`task_queue_status_t` distinguishes success, full/empty results for nonblocking operations, invalid arguments, allocation failures, occupied output pointers, synchronization errors, and closure.
 
-The private queue structure stores:
+## Circular-buffer state and invariants
+
+The private structure contains:
 
 - `buffer`: dynamically allocated array of `log_task_t *` slots;
-- `capacity`: maximum number of queued tasks;
+- `capacity`: immutable maximum number of queued tasks;
 - `head`: slot of the next task to remove;
-- `tail`: slot where the next task is inserted;
-- `count`: number of tasks currently stored.
+- `tail`: slot of the next insertion;
+- `count`: number of tasks currently stored;
+- `mutex`: protects all mutable queue state;
+- `not_empty`: condition variable used by waiting consumers;
+- `not_full`: condition variable used by waiting producers;
+- `closed`: permanent shutdown flag.
 
-The principal invariants are:
+The invariants are:
 
 1. `capacity > 0` after successful creation.
-2. `0 <= head < capacity` and `0 <= tail < capacity`.
-3. `0 <= count <= capacity`.
+2. `head` and `tail` are always less than `capacity`.
+3. `count` is in the inclusive range `[0, capacity]`.
 4. The logical FIFO sequence occupies `count` slots starting at `head`, wrapping modulo `capacity`.
-5. Every occupied slot contains one non-NULL task pointer, and the queue owns each task in those slots.
+5. Every occupied slot contains one non-NULL task pointer owned by the queue.
+6. All reads and writes of mutable queue state occur while holding `mutex`.
+7. `closed` changes from false to true at most once; it is never reopened.
 
-Insertion and removal update their index using `(index + 1) % capacity`; neither operation shifts the remaining entries. Both operations are O(1).
+Push and pop update the circular indices in O(1) time. They do not shift other entries.
+
+## Synchronization model
+
+### Mutex
+
+`pthread_mutex_t mutex` protects the buffer slots, indices, count, and closed flag. Each push/pop operation performs its state check and state transition within one critical section. A consumer releases the mutex before processing a popped task; task processing is not performed while holding the queue lock.
+
+### Condition variables
+
+- Producers wait on `not_full` when `count == capacity` and the queue is open.
+- Consumers wait on `not_empty` when `count == 0` and the queue is open.
+- A successful push signals `not_empty`.
+- A successful pop signals `not_full`.
+- Closing broadcasts to both condition variables so all waiters can observe closure.
+
+Waits use `while` loops, not `if` statements. A condition-variable wakeup does not guarantee that the predicate is still true when the thread reacquires the mutex; spurious wakeups are also permitted. `pthread_cond_wait()` atomically releases the mutex while waiting and reacquires it before returning.
+
+### Nonblocking operations
+
+`task_queue_try_push()` returns `TASK_QUEUE_FULL` when the queue is full and open. `task_queue_try_pop()` returns `TASK_QUEUE_EMPTY` when the queue is empty and open. These operations never wait.
+
+### Blocking operations
+
+`task_queue_push()` waits while the queue is full and open. If the queue closes before insertion, it returns `TASK_QUEUE_CLOSED` and the caller retains ownership of the task.
+
+`task_queue_pop()` waits while the queue is empty and open. After closure, it continues returning tasks already queued. It returns `TASK_QUEUE_CLOSED` only when the queue is both closed and empty.
+
+## Shutdown contract
+
+`task_queue_close()` sets `closed` while holding the mutex and broadcasts to both condition variables. It is idempotent: repeated calls leave the queue closed and return success.
+
+A successful push that linearizes before closure remains in the queue and can be drained. A push that observes the closed state fails and leaves task ownership with the caller. Consumers may continue popping tasks after closure until the queue is empty.
+
+The required application shutdown order is:
+
+1. Stop or finish producing new tasks.
+2. Join all producer threads so no more pushes can occur.
+3. Close the queue (or close earlier to cancel producers that are waiting to push).
+4. Join all consumer threads after they drain the remaining tasks and observe closed-and-empty.
+5. Destroy the queue.
+
+The queue must not be destroyed while any thread may access it or wait on its condition variables. The caller is responsible for this lifecycle rule; concurrent destruction is not supported.
 
 ## Ownership contract
 
 A newly created `log_task_t` is initially owned by its producer/caller.
 
-- Successful `task_queue_try_push()` transfers ownership to the queue.
-- Failed push leaves ownership with the caller, which must decide whether to retry or destroy the task.
-- Successful `task_queue_try_pop()` transfers ownership to the caller/consumer. That caller must eventually call `destroy_log_task()`.
-- Failed pop transfers no ownership.
+- Successful `task_queue_try_push()` or `task_queue_push()` transfers ownership to the queue.
+- Failed push leaves ownership with the caller, including `TASK_QUEUE_FULL`, `TASK_QUEUE_CLOSED`, and other failures.
+- Successful `task_queue_try_pop()` or `task_queue_pop()` transfers ownership to the caller/consumer. That caller must eventually call `destroy_log_task()`.
+- Failed pop transfers no ownership and does not overwrite an occupied `task_out` pointer.
 - `task_queue_destroy()` destroys every task still held by the queue. It does not affect tasks already popped.
 
-A task pointer must not be inserted into the same queue more than once. Doing so would create multiple queue entries that refer to the same allocation and could cause double destruction.
+A task pointer must not be inserted into the queue more than once. Duplicate insertion would create multiple entries for one allocation and could cause double destruction.
 
-Output pointer arguments have an explicit contract: `queue_out` must initially point to NULL, and `task_out` must initially point to NULL. The functions return `TASK_QUEUE_OUTPUT_NOT_EMPTY` rather than overwrite a pointer that may still represent an object owned by the caller.
+The output pointer passed to `task_queue_create()` must initially point to NULL. The output pointer passed to pop functions must also point to NULL. The API returns `TASK_QUEUE_OUTPUT_NOT_EMPTY` rather than overwrite an existing owner-held pointer.
 
-## Full and empty behaviour
+## Error handling
 
-The queue is empty when `count == 0` and full when `count == capacity`. This explicit count distinguishes full from empty even when `head == tail`.
+Allocation-size multiplication is checked before allocating the pointer array. Mutex/condition initialization failures are mapped to memory or synchronization statuses, with already initialized resources cleaned up. Lock and condition-wait errors are reported as `TASK_QUEUE_SYNC_ERROR` where the API can safely return. If an unlock/signal/broadcast failure occurs after queue state has changed, the implementation fails fast (`abort`) rather than return a status that could make task ownership ambiguous.
 
-The `try_` operations are non-blocking. A full push and empty pop return status values immediately. Later M3 work will add blocking producer/consumer operations using a mutex and condition variables.
+## Thread-safety boundaries
 
-## Thread-safety
+Concurrent push, pop, close, and size operations are synchronized by the queue mutex and condition variables. `task_queue_capacity()` reads an immutable field and requires the queue object to remain alive. `task_queue_destroy()` is not a concurrent operation: all accessing and waiting threads must have terminated first.
 
-This implementation is sequential and must not be accessed concurrently. `task_queue_size()`, `task_queue_capacity()`, push, pop and destroy are not synchronized. Do not share a queue between threads until the synchronized implementation is completed and tested.
+The queue protects its own metadata and task-pointer slots. It does not make a task safe for concurrent mutation after it has been transferred to a consumer. A popped task is owned by that consumer.
+
+## Current limitations
+
+- No fairness guarantee is made about which waiting producer or consumer wakes first.
+- The queue is a single-lock design; queue metadata operations are serialized.
+- The API does not support reopening a closed queue.
+- Application-level producer/worker integration is not yet implemented in `src/main.c`.

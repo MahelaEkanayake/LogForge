@@ -244,7 +244,7 @@ static void *consumer(void *arg)
         printf("Worker %d: Processing task %d.\n",
                worker_id, task);
 
-        
+
 
         processed_count++;
 
