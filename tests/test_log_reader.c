@@ -1,12 +1,61 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "log_reader.h"
+
+
+/*
+ * Allocation and getline fault injection for reader error-path tests.
+ * These wrappers are inactive unless a test explicitly arms them.
+ */
+static size_t wrapped_malloc_calls;
+static size_t fail_on_wrapped_malloc_call;
+static int fail_next_calloc;
+static int fail_next_getline_with_enomem;
+
+void *__real_malloc(size_t size);
+void *__wrap_malloc(size_t size)
+{
+    wrapped_malloc_calls++;
+
+    if (fail_on_wrapped_malloc_call != 0 &&
+        wrapped_malloc_calls == fail_on_wrapped_malloc_call) {
+        errno = ENOMEM;
+        return NULL;
+    }
+
+    return __real_malloc(size);
+}
+
+void *__real_calloc(size_t count, size_t size);
+void *__wrap_calloc(size_t count, size_t size)
+{
+    if (fail_next_calloc) {
+        fail_next_calloc = 0;
+        errno = ENOMEM;
+        return NULL;
+    }
+
+    return __real_calloc(count, size);
+}
+
+ssize_t __real_getline(char **lineptr, size_t *capacity, FILE *stream);
+ssize_t __wrap_getline(char **lineptr, size_t *capacity, FILE *stream)
+{
+    if (fail_next_getline_with_enomem) {
+        fail_next_getline_with_enomem = 0;
+        errno = ENOMEM;
+        return -1;
+    }
+
+    return __real_getline(lineptr, capacity, stream);
+}
 
 
 static int create_temp_file(
@@ -159,7 +208,7 @@ static void test_valid_invalid_and_recovery(void)
     assert(log_reader_line_number(reader) == 1);
 
     assert(log_reader_next(reader, &task) ==
-           LOG_READER_TASK_CREATION_FAILED);
+           LOG_READER_INVALID_RECORD);
 
     assert(task == NULL);
 
@@ -267,7 +316,7 @@ static void test_embedded_null_byte(void)
 
     // The first record contains an embedded null byte.
     assert(log_reader_next(reader, &task) ==
-           LOG_READER_TASK_CREATION_FAILED);
+           LOG_READER_INVALID_RECORD);
 
     assert(task == NULL);
     assert(log_reader_line_number(reader) == 1);
@@ -418,6 +467,117 @@ static void test_output_pointer_contract(void)
 }
 
 
+static void test_reader_structure_allocation_failure(void)
+{
+    const char *contents =
+        "2026-12-20T10:00:00Z|INFO|reader|Reader allocation test\n";
+    char path[] = "/tmp/logforge-reader-XXXXXX";
+
+    assert(create_temp_file(
+        path, sizeof(path), contents, strlen(contents)
+    ) == 0);
+
+    log_reader_t *reader = NULL;
+    fail_next_calloc = 1;
+
+    assert(log_reader_open(path, &reader) == LOG_READER_NO_MEMORY);
+    assert(reader == NULL);
+    assert(fail_next_calloc == 0);
+
+    /* A subsequent open must still succeed after the injected failure. */
+    assert(log_reader_open(path, &reader) == LOG_READER_OK);
+    assert(reader != NULL);
+
+    log_task_t *task = NULL;
+    assert(log_reader_next(reader, &task) == LOG_READER_OK);
+    assert(task != NULL);
+    assert(strcmp(task->record.message, "Reader allocation test") == 0);
+
+    destroy_log_task(task);
+    log_reader_close(reader);
+    assert(unlink(path) == 0);
+
+    puts("[PASS] Reader structure allocation failure");
+}
+
+
+static void test_getline_allocation_failure(void)
+{
+    const char *contents =
+        "2026-12-20T10:00:00Z|INFO|reader|Retry after getline ENOMEM\n";
+    char path[] = "/tmp/logforge-reader-XXXXXX";
+
+    assert(create_temp_file(
+        path, sizeof(path), contents, strlen(contents)
+    ) == 0);
+
+    log_reader_t *reader = NULL;
+    assert(log_reader_open(path, &reader) == LOG_READER_OK);
+
+    log_task_t *task = NULL;
+    fail_next_getline_with_enomem = 1;
+
+    assert(log_reader_next(reader, &task) == LOG_READER_NO_MEMORY);
+    assert(task == NULL);
+    assert(log_reader_line_number(reader) == 0);
+    assert(fail_next_getline_with_enomem == 0);
+
+    /* The injected failure did not consume input; retry should work. */
+    assert(log_reader_next(reader, &task) == LOG_READER_OK);
+    assert(task != NULL);
+    assert(strcmp(task->record.message, "Retry after getline ENOMEM") == 0);
+    assert(log_reader_line_number(reader) == 1);
+
+    destroy_log_task(task);
+    log_reader_close(reader);
+    assert(unlink(path) == 0);
+
+    puts("[PASS] getline ENOMEM is reported and reader can retry");
+}
+
+
+static void run_reader_task_allocation_failure(size_t fail_on_call)
+{
+    const char *contents =
+        "2026-12-20T10:00:00Z|INFO|reader|Task allocation test\n";
+    char path[] = "/tmp/logforge-reader-XXXXXX";
+
+    assert(create_temp_file(
+        path, sizeof(path), contents, strlen(contents)
+    ) == 0);
+
+    log_reader_t *reader = NULL;
+    assert(log_reader_open(path, &reader) == LOG_READER_OK);
+
+    log_task_t *task = NULL;
+    wrapped_malloc_calls = 0;
+    fail_on_wrapped_malloc_call = fail_on_call;
+
+    log_reader_status_t status = log_reader_next(reader, &task);
+
+    /* Disable injection before cleanup or any later allocations. */
+    fail_on_wrapped_malloc_call = 0;
+
+    assert(status == LOG_READER_NO_MEMORY);
+    assert(task == NULL);
+    assert(wrapped_malloc_calls == fail_on_call);
+    assert(log_reader_line_number(reader) == 1);
+
+    log_reader_close(reader);
+    assert(unlink(path) == 0);
+}
+
+
+static void test_task_allocation_failures_from_reader(void)
+{
+    /* First malloc: task structure. Second malloc: owned input buffer. */
+    run_reader_task_allocation_failure(1);
+    run_reader_task_allocation_failure(2);
+
+    puts("[PASS] Reader maps task and task-buffer allocation failures");
+}
+
+
 static void test_invalid_reader_arguments(void)
 {
     log_task_t *task = NULL;
@@ -446,6 +606,9 @@ int main(void)
     test_crlf_handling();
     test_long_line();
     test_output_pointer_contract();
+    test_reader_structure_allocation_failure();
+    test_getline_allocation_failure();
+    test_task_allocation_failures_from_reader();
     test_invalid_reader_arguments();
 
     printf("\nAll log reader tests passed.\n");

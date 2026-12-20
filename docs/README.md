@@ -8,6 +8,7 @@
 - [Log reader design](design/log_reader.md)
 - [Bounded task queue design — M3](design/task_queue.md)
 - [Worker pool design — M4](design/worker_pool.md)
+- [Log processor design — M5](design/log_processor.md)
 
 ## Testing
 
@@ -15,6 +16,7 @@
 - [M2 test plan](testing/m2_test_plan.md)
 - [M3 task queue test plan](testing/task_queue_test_plan.md)
 - [M4 worker pool test plan](testing/worker_pool_test_plan.md)
+- [M5 log processor test plan](testing/log_processor_test_plan.md)
 
 ## Architecture decisions
 
@@ -24,4 +26,4 @@
 - [ADR-004: Mutex- and condition-variable-based task queue](decisions/ADR-004-blocking-task-queue.md)
 - [ADR-005: POSIX worker pool built on the bounded task queue](decisions/ADR-005-worker-pool.md)
 
-The M3 queue and M4 worker pool are independently tested reusable components. The worker pool consumes tasks from the bounded queue, invokes a caller-supplied callback, and destroys each accepted task after the callback returns. Neither component is yet connected to the application entry point or the file reader. Queue and pool destruction require the caller to ensure that no other thread can still access the object.
+The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor now connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. The application entry point remains a development placeholder; CLI integration and analytics aggregation are still future work. Queue and pool destruction require the caller to ensure that no other thread can still access the object.

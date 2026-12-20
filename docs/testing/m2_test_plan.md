@@ -31,6 +31,10 @@ The current reader test executable is `tests/test_log_reader.c`.
 | RDR-10 | NULL reader and NULL output arguments | `LOG_READER_INVALID_ARGUMENT`; NULL close is safe | Implemented |
 | RDR-11 | `log_reader_open()` receives an occupied output slot | Returns invalid argument and preserves existing reader pointer | Implemented |
 | RDR-12 | `log_reader_next()` receives an occupied output slot | Returns invalid argument, preserves task pointer, and does not consume a line | Implemented |
+| RDR-13 | Reader-structure `calloc()` fails in `log_reader_open()` | Returns `LOG_READER_NO_MEMORY`; output remains NULL; a later open succeeds | Implemented |
+| RDR-14 | `getline()` reports `ENOMEM` | Returns `LOG_READER_NO_MEMORY`; output remains NULL; retry can read the line | Implemented |
+| RDR-15 | Task-structure allocation fails during `log_reader_next()` | Returns `LOG_READER_NO_MEMORY`; output remains NULL | Implemented |
+| RDR-16 | Task-owned input-buffer allocation fails during `log_reader_next()` | Returns `LOG_READER_NO_MEMORY`; output remains NULL and partial task allocation is released | Implemented |
 
 The M1 parser and task suites are also run by the unified targets to provide regression coverage across the reader's dependencies.
 
@@ -44,13 +48,7 @@ make
 make test
 ```
 
-`make test` builds and runs:
-
-1. `test_log_parser`
-2. `test_log_task`
-3. `test_log_reader`
-
-All test executables are placed under the ignored `build/tests/` directory.
+`make test` builds and runs the parser, task, reader, queue, worker-pool, and processor test suites. All test executables are placed under the ignored `build/tests/` directory.
 
 ## 5. Sanitizer verification
 
@@ -60,7 +58,7 @@ Run:
 make test-sanitize
 ```
 
-This builds and executes all three test suites with AddressSanitizer and UndefinedBehaviorSanitizer. Leak detection is enabled through `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`.
+This builds and executes the repository test suites with AddressSanitizer and UndefinedBehaviorSanitizer. Leak detection is enabled through `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`.
 
 A successful run must finish with `All sanitizer tests passed.` and must not report memory leaks, invalid memory accesses, or undefined behaviour.
 
@@ -75,22 +73,20 @@ The recovery test retains the first task while the reader consumes an invalid li
 
 ## 7. Limitations and deferred coverage
 
-- Allocation-failure injection is not implemented. The `getline()` `ENOMEM` branch is handled but is not deterministically forced by the current tests.
-- Stream I/O failure is not deterministically injected by the current tests.
-- `create_log_task()` does not distinguish malformed content from its own allocation failures; both surface as `LOG_READER_TASK_CREATION_FAILED`.
-- Timestamp syntax validation is outside the M1 parser's current scope.
+- Stream I/O failure is covered by the log processor integration tests; the standalone reader suite focuses on reader allocation and record handling.
+- Timestamp syntax validation is outside the parser's current scope.
 - Concurrent use of one reader instance is unsupported and is not tested; each reader is intended to have one reading thread.
-
-These are known testability or API limitations, not claims of verified behaviour under injected failures.
+- Fault injection is performed at the allocation/API boundaries with GNU ld `--wrap`; it does not attempt to exhaust system memory or force a particular libc allocator implementation to fail internally.
 
 ## 8. Verification record
 
-The repository maintainer supplied successful output for the following on 2026-12-18:
+The M5.4.4.2 allocation-failure regression was executed on 2026-12-20:
 
 | Verification | Result |
 |---|---|
-| `make clean && make` | Passed |
-| `make test` | Parser, task, and reader suites passed |
-| `make test-sanitize` | Parser, task, and reader suites passed with no sanitizer diagnostics |
+| `make test` | All repository test suites passed, including reader allocation-failure cases |
+| `make test-sanitize` | All suites passed with AddressSanitizer and UndefinedBehaviorSanitizer |
+| `make test-tsan` | All ThreadSanitizer suites passed |
+| `make all` | Application compiled successfully |
 
-The updated repository package is independently re-run through these commands before delivery. The verification record should be refreshed whenever source, tests, or build rules change.
+The verification record should be refreshed whenever source, tests, or build rules change.

@@ -14,7 +14,7 @@
  *
  * The reader owns:
  * 1. The opened FILE stream.
- * 2. The dynamically allocated line buffer.
+ * 2. The dynamically allocated getline buffer.
  * 3. Its line counter.
  */
 struct log_reader {
@@ -29,7 +29,8 @@ struct log_reader {
 
 log_reader_status_t log_reader_open(
     const char *path,
-    log_reader_t **reader_out)
+    log_reader_t **reader_out
+)
 {
     if (reader_out == NULL || path == NULL || path[0] == '\0') {
         return LOG_READER_INVALID_ARGUMENT;
@@ -40,14 +41,12 @@ log_reader_status_t log_reader_open(
         return LOG_READER_INVALID_ARGUMENT;
     }
 
-    // Allocate the reader structure.
     log_reader_t *reader = calloc(1, sizeof(*reader));
 
     if (reader == NULL) {
         return LOG_READER_NO_MEMORY;
     }
 
-    // Open the file in read-only text mode.
     reader->stream = fopen(path, "r");
 
     if (reader->stream == NULL) {
@@ -55,7 +54,6 @@ log_reader_status_t log_reader_open(
         return LOG_READER_OPEN_FAILED;
     }
 
-    // Return ownership of the reader to the caller.
     *reader_out = reader;
 
     return LOG_READER_OK;
@@ -64,7 +62,8 @@ log_reader_status_t log_reader_open(
 
 log_reader_status_t log_reader_next(
     log_reader_t *reader,
-    log_task_t **task_out)
+    log_task_t **task_out
+)
 {
     if (reader == NULL || task_out == NULL) {
         return LOG_READER_INVALID_ARGUMENT;
@@ -77,14 +76,13 @@ log_reader_status_t log_reader_next(
 
     errno = 0;
 
-    // Read the next complete line.
     ssize_t length = getline(
         &reader->line_buffer,
         &reader->buffer_capacity,
         reader->stream
     );
 
-    // Distinguish EOF from a reading error.
+    /* Distinguish EOF, allocation failure and I/O failure. */
     if (length == -1) {
 
         if (errno == ENOMEM) {
@@ -102,16 +100,17 @@ log_reader_status_t log_reader_next(
         return LOG_READER_IO_ERROR;
     }
 
-    // Count every consumed line, including invalid records.
+    /* Count every consumed line, including invalid records. */
     reader->line_number++;
 
     /*
-     * Reject embedded null bytes. getline() appends its own
-     * terminator at line_buffer[length], so inspect only the
-     * bytes returned by getline().
+     * Reject embedded null bytes.
+     *
+     * getline() appends its own terminator at line_buffer[length].
+     * Therefore, inspect only the bytes returned by getline().
      */
     if (memchr(reader->line_buffer, '\0', (size_t)length) != NULL) {
-        return LOG_READER_TASK_CREATION_FAILED;
+        return LOG_READER_INVALID_RECORD;
     }
 
     /*
@@ -133,16 +132,36 @@ log_reader_status_t log_reader_next(
         }
     }
 
-    // Convert the input into an independently owned task.
-    log_task_t *task = create_log_task(reader->line_buffer);
+    /*
+     * Create an independently owned task and inspect
+     * the precise task-creation failure status.
+     */
+    log_task_t *task = NULL;
 
-    if (task == NULL) {
-        return LOG_READER_TASK_CREATION_FAILED;
+    log_task_status_t task_status =
+        create_log_task_with_status(
+            reader->line_buffer,
+            &task
+        );
+
+    switch (task_status) {
+
+        case LOG_TASK_OK:
+            *task_out = task;
+            return LOG_READER_OK;
+
+        case LOG_TASK_INVALID_RECORD:
+            return LOG_READER_INVALID_RECORD;
+
+        case LOG_TASK_NO_MEMORY:
+            return LOG_READER_NO_MEMORY;
+
+        case LOG_TASK_INVALID_ARGUMENT:
+            return LOG_READER_INVALID_ARGUMENT;
+
+        default:
+            return LOG_READER_IO_ERROR;
     }
-
-    *task_out = task;
-
-    return LOG_READER_OK;
 }
 
 
@@ -162,14 +181,10 @@ void log_reader_close(log_reader_t *reader)
         return;
     }
 
-    // Close the file.
     if (reader->stream != NULL) {
         fclose(reader->stream);
     }
 
-    // Release the reusable getline() buffer.
     free(reader->line_buffer);
-
-    // Release the reader structure.
     free(reader);
 }

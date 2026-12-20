@@ -27,7 +27,8 @@ TEST_BINARIES = \
     $(TEST_DIR)/test_task_queue \
     $(TEST_DIR)/test_task_queue_concurrent \
     $(TEST_DIR)/test_worker_pool \
-    $(TEST_DIR)/test_worker_pool_advanced
+    $(TEST_DIR)/test_worker_pool_advanced \
+    $(TEST_DIR)/test_log_processor
 
 SANITIZER_BINARIES = \
     $(TEST_DIR)/test_log_parser_san \
@@ -36,12 +37,14 @@ SANITIZER_BINARIES = \
     $(TEST_DIR)/test_task_queue_san \
     $(TEST_DIR)/test_task_queue_concurrent_san \
     $(TEST_DIR)/test_worker_pool_san \
-    $(TEST_DIR)/test_worker_pool_advanced_san
+    $(TEST_DIR)/test_worker_pool_advanced_san \
+    $(TEST_DIR)/test_log_processor_san
 
 TSAN_BINARIES = \
     $(TEST_DIR)/test_task_queue_concurrent_tsan \
     $(TEST_DIR)/test_worker_pool_tsan \
-    $(TEST_DIR)/test_worker_pool_advanced_tsan
+    $(TEST_DIR)/test_worker_pool_advanced_tsan \
+    $(TEST_DIR)/test_log_processor_tsan
 
 .PHONY: all clean test test-sanitize test-tsan
 
@@ -62,10 +65,10 @@ $(TEST_DIR)/test_log_parser: src/log_parser.c tests/test_log_parser.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
 $(TEST_DIR)/test_log_task: src/log_parser.c src/log_task.c tests/test_log_task.c $(HEADERS) | $(TEST_DIR)
-	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -o $@
 
 $(TEST_DIR)/test_log_reader: src/log_parser.c src/log_task.c src/log_reader.c tests/test_log_reader.c $(HEADERS) | $(TEST_DIR)
-	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=getline -o $@
 
 $(TEST_DIR)/test_task_queue: src/log_parser.c src/log_task.c src/task_queue.c tests/test_task_queue.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
@@ -79,15 +82,18 @@ $(TEST_DIR)/test_worker_pool: src/log_parser.c src/log_task.c src/task_queue.c s
 $(TEST_DIR)/test_worker_pool_advanced: src/log_parser.c src/log_task.c src/task_queue.c src/worker_pool.c tests/test_worker_pool_advanced.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_cond_wait -o $@
 
+$(TEST_DIR)/test_log_processor: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
+
 # AddressSanitizer + UndefinedBehaviorSanitizer binaries.
 $(TEST_DIR)/test_log_parser_san: src/log_parser.c tests/test_log_parser.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
 $(TEST_DIR)/test_log_task_san: src/log_parser.c src/log_task.c tests/test_log_task.c $(HEADERS) | $(TEST_DIR)
-	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -o $@
 
 $(TEST_DIR)/test_log_reader_san: src/log_parser.c src/log_task.c src/log_reader.c tests/test_log_reader.c $(HEADERS) | $(TEST_DIR)
-	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=getline -o $@
 
 $(TEST_DIR)/test_task_queue_san: src/log_parser.c src/log_task.c src/task_queue.c tests/test_task_queue.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
@@ -101,6 +107,9 @@ $(TEST_DIR)/test_worker_pool_san: src/log_parser.c src/log_task.c src/task_queue
 $(TEST_DIR)/test_worker_pool_advanced_san: src/log_parser.c src/log_task.c src/task_queue.c src/worker_pool.c tests/test_worker_pool_advanced.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_cond_wait -o $@
 
+$(TEST_DIR)/test_log_processor_san: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
+
 # ThreadSanitizer binaries (kept separate from ASan/UBSan).
 $(TEST_DIR)/test_task_queue_concurrent_tsan: src/log_parser.c src/log_task.c src/task_queue.c tests/test_task_queue_concurrent.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
@@ -110,6 +119,9 @@ $(TEST_DIR)/test_worker_pool_tsan: src/log_parser.c src/log_task.c src/task_queu
 
 $(TEST_DIR)/test_worker_pool_advanced_tsan: src/log_parser.c src/log_task.c src/task_queue.c src/worker_pool.c tests/test_worker_pool_advanced.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_cond_wait -o $@
+
+$(TEST_DIR)/test_log_processor_tsan: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
 test: $(TEST_BINARIES)
 	@echo "========== PARSER TESTS =========="
@@ -132,6 +144,9 @@ test: $(TEST_BINARIES)
 	@echo
 	@echo "========== ADVANCED WORKER POOL TESTS =========="
 	@./$(TEST_DIR)/test_worker_pool_advanced
+	@echo
+	@echo "========== LOG PROCESSOR TESTS =========="
+	@./$(TEST_DIR)/test_log_processor
 	@echo
 	@echo "All LogForge tests passed."
 
@@ -157,6 +172,9 @@ test-sanitize: $(SANITIZER_BINARIES)
 	@echo "========== ADVANCED WORKER POOL SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_worker_pool_advanced_san
 	@echo
+	@echo "========== LOG PROCESSOR SANITIZER TESTS =========="
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_processor_san
+	@echo
 	@echo "All sanitizer tests passed."
 
 test-tsan: $(TSAN_BINARIES)
@@ -168,6 +186,9 @@ test-tsan: $(TSAN_BINARIES)
 	@echo
 	@echo "========== ADVANCED WORKER POOL THREADSANITIZER TESTS =========="
 	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_worker_pool_advanced_tsan
+	@echo
+	@echo "========== THREADSANITIZER LOG PROCESSOR TEST =========="
+	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_log_processor_tsan
 	@echo
 	@echo "All ThreadSanitizer tests passed."
 
