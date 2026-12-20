@@ -89,6 +89,29 @@ the join operation reports one one-shot failure and a later join succeeds.
 - Confirm partial results report two lines read, one accepted record, and one
   completed callback for the second-record allocation-failure cases.
 
+### 3.6 Combined producer and worker failure precedence
+
+- Submit one valid record to a single-worker processor.
+- Allow its callback to complete, then inject a worker queue-pop failure on the
+  worker's next pop attempt.
+- On the producer's next read attempt, inject a reader I/O error. A condition
+  variable in the test harness orders the two injections so both failures occur
+  in the same processing run without timing assumptions.
+- Verify that the processor returns `LOG_PROCESSOR_IO_ERROR`, preserving the
+  original producer-side error instead of replacing it with the later worker
+  shutdown error.
+- Verify that the previously accepted record completes, result counts remain
+  `lines_read = 1`, `records_accepted = 1`, and `records_processed = 1`, and the
+  task is destroyed exactly once.
+- Run the scenario under normal execution, AddressSanitizer/UndefinedBehaviorSanitizer,
+  and ThreadSanitizer to check both lifetime and synchronization behaviour.
+
+This regression verifies the documented error-priority rule in
+`docs/design/log_processor.md` when a producer-side failure and a worker-side
+failure overlap. It does not claim that the processor can recover from a
+persistent failure to join or safely destroy a worker pool; that condition
+remains deliberately fail-fast.
+
 ## 4. Commands
 
 Run from the repository root:
@@ -111,6 +134,7 @@ make test-tsan
 | Sequential and parallel processor allocation-failure injection | PASS |
 | Parallel startup cleanup for all seven `calloc()` failure points | PASS |
 | Parallel accepted-task draining after task allocation failure | PASS |
+| Producer I/O error precedence over simultaneous worker shutdown error | PASS |
 | Full AddressSanitizer/UndefinedBehaviorSanitizer suite | PASS |
 | Full ThreadSanitizer suite | PASS |
 | `git diff --check` | PASS |

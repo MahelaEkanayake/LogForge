@@ -74,7 +74,14 @@ typedef struct {
     size_t callback_count;
 } worker_error_context_t;
 
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    int worker_error_observed;
+} error_precedence_context_t;
+
 static worker_error_context_t *active_worker_error_context;
+static error_precedence_context_t *active_error_precedence_context;
 
 static atomic_size_t wrapped_task_queue_pop_calls =
     ATOMIC_VAR_INIT(0);
@@ -136,6 +143,29 @@ ssize_t __wrap_getline(
 
     if (fail_on_wrapped_getline_call != 0 &&
         wrapped_getline_calls == fail_on_wrapped_getline_call) {
+
+        /*
+         * The error-precedence regression waits until the worker has
+         * reported its independent queue failure. This makes the two
+         * simultaneous error conditions deterministic.
+         */
+        if (active_error_precedence_context != NULL) {
+            error_precedence_context_t *context =
+                active_error_precedence_context;
+
+            assert(pthread_mutex_lock(&context->mutex) == 0);
+
+            while (!context->worker_error_observed) {
+                assert(
+                    pthread_cond_wait(
+                        &context->condition,
+                        &context->mutex
+                    ) == 0
+                );
+            }
+
+            assert(pthread_mutex_unlock(&context->mutex) == 0);
+        }
 
         errno = EIO;
         return -1;
@@ -226,6 +256,16 @@ task_queue_status_t __wrap_task_queue_pop(
 
     if (fail_on_task_queue_pop_call != 0 &&
         call_number == fail_on_task_queue_pop_call) {
+
+        if (active_error_precedence_context != NULL) {
+            error_precedence_context_t *context =
+                active_error_precedence_context;
+
+            assert(pthread_mutex_lock(&context->mutex) == 0);
+            context->worker_error_observed = 1;
+            assert(pthread_cond_broadcast(&context->condition) == 0);
+            assert(pthread_mutex_unlock(&context->mutex) == 0);
+        }
 
         return TASK_QUEUE_SYNC_ERROR;
     }
@@ -1290,6 +1330,97 @@ static void test_parallel_worker_error_propagation(void)
 
 
 /*
+ * Verify that a producer-side reader error takes precedence over a worker
+ * shutdown error, while already accepted work completes and is destroyed.
+ * The getline wrapper waits for the worker's injected second-pop failure so
+ * both error conditions are guaranteed to occur in the same processing run.
+ */
+static void test_parallel_reader_error_precedes_worker_shutdown_error(void)
+{
+    const char *contents =
+        "2026-12-20 10:00:00|INFO|api|Accepted record\n"
+        "2026-12-20 10:00:01|ERROR|database|Reader failure follows\n";
+    char path[] = "/tmp/logforge-processor-XXXXXX";
+    assert(create_temp_file(path, sizeof(path), contents, strlen(contents)) == 0);
+
+    capture_context_t capture = {0};
+    log_processor_result_t result = {0};
+    error_precedence_context_t context = {0};
+
+    assert(pthread_mutex_init(&context.mutex, NULL) == 0);
+    assert(pthread_cond_init(&context.condition, NULL) == 0);
+
+    active_error_precedence_context = &context;
+
+    wrapped_getline_calls = 0;
+    fail_on_wrapped_getline_call = 2;
+
+    atomic_store_explicit(
+        &wrapped_task_queue_pop_calls,
+        0,
+        memory_order_relaxed
+    );
+    fail_on_task_queue_pop_call = 2;
+
+    atomic_store_explicit(
+        &observed_destroy_calls,
+        0,
+        memory_order_relaxed
+    );
+
+    log_processor_status_t status = log_processor_run_parallel(
+        path,
+        1,
+        2,
+        capture_record,
+        &capture,
+        &result
+    );
+
+    /* All workers have been joined before disabling shared test hooks. */
+    fail_on_wrapped_getline_call = 0;
+    fail_on_task_queue_pop_call = 0;
+    active_error_precedence_context = NULL;
+
+    assert(status == LOG_PROCESSOR_IO_ERROR);
+    assert(wrapped_getline_calls == 2);
+    assert(
+        atomic_load_explicit(
+            &wrapped_task_queue_pop_calls,
+            memory_order_relaxed
+        ) == 2
+    );
+
+    assert(result.lines_read == 1);
+    assert(result.records_accepted == 1);
+    assert(result.records_processed == 1);
+    assert(result.invalid_records == 0);
+
+    assert(capture.callback_count == 1);
+    assert(strcmp(capture.messages[0], "Accepted record") == 0);
+
+    assert(context.worker_error_observed == 1);
+    assert(
+        atomic_load_explicit(
+            &observed_destroy_calls,
+            memory_order_relaxed
+        ) == 1
+    );
+
+    assert(pthread_cond_destroy(&context.condition) == 0);
+    assert(pthread_mutex_destroy(&context.mutex) == 0);
+    assert(unlink(path) == 0);
+
+    puts(
+        "[PASS] Reader I/O error takes precedence over worker shutdown error"
+    );
+    puts(
+        "[PASS] Accepted work is completed and released during combined failure"
+    );
+}
+
+
+/*
  * Verify that sequential processing maps reader and task allocation
  * failures to LOG_PROCESSOR_NO_MEMORY while preserving partial results.
  */
@@ -1522,6 +1653,7 @@ int main(void)
     test_parallel_reader_io_error();
     test_parallel_submission_failure_ownership();
     test_parallel_worker_error_propagation();
+    test_parallel_reader_error_precedes_worker_shutdown_error();
     test_parallel_shutdown_retries_join_failure();
     test_parallel_startup_failure(1);
     test_parallel_startup_failure(2);

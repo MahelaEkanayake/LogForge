@@ -13,7 +13,7 @@
 *.profraw
 *.profdata
 
-# Compiled executable files
+# Compiled executable files with conventional extensions
 *.out
 *.exe
 *.bin
@@ -27,38 +27,21 @@ core
 .idea/
 .DS_Store
 
-
-# ------------------------------------------
-# LogForge experiment compilation outputs
-# ------------------------------------------
-
-# Lesson 01
+# Extensionless experiment executables
 /experiments/lesson_01/process_info
-
-# Lesson 02
 /experiments/lesson_02/first_thread
 /experiments/lesson_02/thread_arguments
 /experiments/lesson_02/mutex_counter
 /experiments/lesson_02/condition_variable
 /experiments/lesson_02/race_condition
-
-# Lesson 03
 /experiments/lesson_03/bounded_queue
-
-# Lesson 04
 /experiments/lesson_04/multiple_consumers
 /experiments/lesson_04/multiple_consumers_locked
-
-# Lesson 05
 /experiments/lesson_05/pointers
 /experiments/lesson_05/memory_ownership
 /experiments/lesson_05/c_types
 /experiments/lesson_05/dynamic_memory
-
-# Lesson 06
 /experiments/lesson_06/severity_mapping
 /experiments/lesson_06/c_strings
 /experiments/lesson_06/log_parser
-
-# Lesson 07
 /experiments/lesson_07/getline_basics

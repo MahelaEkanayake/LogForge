@@ -2,7 +2,7 @@
 
 **LogForge** is a C-based log analytics engine under development. It is being built as a practical systems-programming project covering C, Linux/POSIX APIs, memory ownership, file I/O, concurrency, testing, debugging, and performance engineering.
 
-> **Project status:** M1–M4 are implemented and tested. M5 is in progress: the sequential and parallel processing engine now connects the file reader to callbacks and the worker pool. The application entry point in `src/main.c` remains a development placeholder; CLI integration and analytics aggregation are not yet complete.
+> **Project status:** M1–M4 are implemented and tested. The M5 sequential and parallel processing engine is implemented, including M5.4 error-path and allocation-failure regression coverage under normal, ASan/UBSan, and TSan test runs. M5.5 CLI integration and M6 analytics aggregation remain future work. The application entry point in `src/main.c` is still a development placeholder.
 
 ## Project goals
 
@@ -114,7 +114,7 @@ The callback borrows the task pointer and must not free or retain it after retur
 
 ### M5 — Sequential and parallel processing engine (in progress)
 
-M5 currently provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, and malformed records. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. Per-worker analytics, aggregation, and command-line integration remain future work.
+M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, and malformed records. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. Per-worker analytics, aggregation, and command-line integration remain future work.
 
 ## Build and test
 
@@ -177,7 +177,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 | M2 | File reader and dynamic input handling | Completed |
 | M3 | Bounded queue, mutex, condition variables, close and drain | Completed and tested |
 | M4 | Configurable POSIX worker thread pool and lifecycle | Completed and tested |
-| M5 | Connect the reader and worker pool for sequential and parallel log processing | In progress |
+| M5 | Sequential and parallel processing engine, ownership, and error-path regression | Processing engine complete; CLI pending |
 | M6 | Per-worker statistics and aggregation | Planned |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
 | M8 | Benchmarking and performance analysis | Planned |
