@@ -2,7 +2,7 @@
 
 **LogForge** is a C-based log analytics engine under development. It is being built as a practical systems-programming project covering C, Linux/POSIX APIs, memory ownership, file I/O, concurrency, testing, debugging, and performance engineering.
 
-> **Project status:** M1–M4 are implemented and tested. The M5 sequential and parallel processing engine is implemented, including M5.4 error-path and allocation-failure regression coverage under normal, ASan/UBSan, and TSan test runs. M5.5 CLI integration and M6 analytics aggregation remain future work. The application entry point in `src/main.c` is still a development placeholder.
+> **Project status:** M1–M4 and the M5 processing engine are implemented and tested. M5.5 connects the engine to a command-line application with sequential and parallel modes. The complete test workflow includes normal, ASan/UBSan, and TSan coverage. Per-worker analytics and aggregation are planned for M6.
 
 ## Project goals
 
@@ -31,6 +31,39 @@ Example:
 
 The parser accepts the uppercase severity values `DEBUG`, `INFO`, `WARNING`, and `ERROR`. Field validation and parser limitations are described in [the log format specification](docs/design/log_format.md).
 
+## Command-line usage
+
+Build the application:
+
+```bash
+make
+```
+
+Run sequential processing (the default):
+
+```bash
+./build/logforge --input data/sample.log
+```
+
+Run parallel processing with four workers and a bounded queue of 64 tasks:
+
+```bash
+./build/logforge \
+    --input data/sample.log \
+    --mode parallel \
+    --workers 4 \
+    --queue-capacity 64
+```
+
+Use `./build/logforge --help` to display all options. The input path is
+required. Supported modes are `sequential` and `parallel`; sequential mode is
+the default. Worker and queue options are accepted only with parallel mode.
+Malformed records are skipped and counted. A successful run prints each
+parsed record followed by a summary of lines read, accepted records, completed
+records, and invalid records. Parallel record output is not guaranteed to
+follow input order. See [the CLI design](docs/design/cli.md) for the full
+interface and exit-status contract.
+
 The repository includes an eight-record example at `data/sample.log`.
 
 ## Technology
@@ -48,7 +81,7 @@ The repository includes an eight-record example at `data/sample.log`.
 LogForge/
 ├── include/       # Public interfaces and shared types
 ├── src/           # Application and component implementations
-├── tests/         # Unit, blocking, concurrent, and worker-pool tests
+├── tests/         # Unit, concurrency, processor, and CLI integration tests
 ├── experiments/   # Standalone learning exercises
 ├── data/          # Sample log input
 ├── docs/          # Design, decisions, and testing documentation
@@ -56,7 +89,7 @@ LogForge/
 └── Makefile       # Application build and test workflows
 ```
 
-Experiments are kept separate from production application code. The current `src/main.c` only prints a development-environment initialization message; building `build/logforge` does not yet run log analytics.
+Experiments are kept separate from production application code. The `src/main.c` application entry point accepts an input file and processing options, invokes the M5 processing engine, prints parsed records, and reports processing totals.
 
 ## Implemented milestones
 
@@ -95,7 +128,7 @@ M3 provides a standalone bounded FIFO queue of `log_task_t *` values:
 - Explicit ownership transfer: successful push transfers a task to the queue; successful pop transfers it to the consumer.
 - Queue destruction that releases tasks still owned by the queue, after all threads using it have terminated.
 
-The queue is tested as an independent component. It is not yet connected to `src/main.c`; the worker pool described below is also a reusable standalone component.
+The queue is tested as an independent component and is used internally by the M4 worker pool. The application uses the queue indirectly through the worker pool and M5 processing engine rather than calling the queue API directly.
 
 ### M4 — POSIX worker thread pool
 
@@ -112,26 +145,32 @@ M4 provides a fixed-size worker pool built on the M3 bounded queue:
 
 The callback borrows the task pointer and must not free or retain it after returning. Callbacks must not shut down their own pool or submit recursively to the same bounded pool. Pool lifecycle operations (`start`, `shutdown`, and `destroy`) must be externally serialized. Before destruction, the application must ensure that all outstanding submissions have returned.
 
-### M5 — Sequential and parallel processing engine (in progress)
+### M5 — Sequential and parallel processing engine with CLI
 
-M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, and malformed records. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. Per-worker analytics, aggregation, and command-line integration remain future work.
+M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, and malformed records. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. M5.5 connects the processor to the application CLI. Per-worker analytics and aggregation remain future work.
 
 ## Build and test
 
 Run these commands from the repository root.
 
-Build the application placeholder:
+Build the application and run the sample log sequentially:
 
 ```bash
 make clean
 make
-./build/logforge
+./build/logforge --input data/sample.log
 ```
 
-Run the parser, task, reader, queue, worker-pool, and log-processor test suites:
+Run the parser, task, reader, queue, worker-pool, log-processor, and CLI integration test suites:
 
 ```bash
 make test
+```
+
+Run only the CLI integration tests:
+
+```bash
+make test-cli
 ```
 
 Run all suites with AddressSanitizer, UndefinedBehaviorSanitizer, and leak detection:
@@ -158,11 +197,13 @@ Build products and test executables are placed under `build/`, which is ignored 
 - [Bounded task queue design](docs/design/task_queue.md)
 - [Worker pool design](docs/design/worker_pool.md)
 - [Log processor design](docs/design/log_processor.md)
+- [Command-line interface design](docs/design/cli.md)
 - [M1 test plan](docs/testing/m1_test_plan.md)
 - [M2 test plan](docs/testing/m2_test_plan.md)
 - [M3 task queue test plan](docs/testing/task_queue_test_plan.md)
 - [M4 worker pool test plan](docs/testing/worker_pool_test_plan.md)
 - [M5 log processor test plan](docs/testing/log_processor_test_plan.md)
+- [CLI integration test plan](docs/testing/cli_test_plan.md)
 - [ADR-001: In-place parsing](docs/decisions/ADR-001-in-place-parsing.md)
 - [ADR-002: Task-owned input buffer](docs/decisions/ADR-002-task-owned-input-buffer.md)
 - [ADR-003: Dynamic file reader](docs/decisions/ADR-003-dynamic-file-reader.md)
@@ -177,7 +218,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 | M2 | File reader and dynamic input handling | Completed |
 | M3 | Bounded queue, mutex, condition variables, close and drain | Completed and tested |
 | M4 | Configurable POSIX worker thread pool and lifecycle | Completed and tested |
-| M5 | Sequential and parallel processing engine, ownership, and error-path regression | Processing engine complete; CLI pending |
+| M5 | Sequential and parallel processing engine, ownership, error-path regression, and CLI | Completed and tested |
 | M6 | Per-worker statistics and aggregation | Planned |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
 | M8 | Benchmarking and performance analysis | Planned |
@@ -195,4 +236,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, and sequential/parallel processing engine are implemented and tested as reusable components. The application CLI, per-worker statistics, aggregation, and benchmarking remain future work.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, and command-line application are implemented and tested. Per-worker statistics, aggregation, and benchmarking remain future work.

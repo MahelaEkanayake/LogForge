@@ -9,6 +9,7 @@
 - [Bounded task queue design — M3](design/task_queue.md)
 - [Worker pool design — M4](design/worker_pool.md)
 - [Log processor design — M5](design/log_processor.md)
+- [Command-line interface design — M5.5](design/cli.md)
 
 ## Testing
 
@@ -17,6 +18,7 @@
 - [M3 task queue test plan](testing/task_queue_test_plan.md)
 - [M4 worker pool test plan](testing/worker_pool_test_plan.md)
 - [M5 log processor test plan](testing/log_processor_test_plan.md)
+- [CLI integration test plan — M5.5](testing/cli_test_plan.md)
 
 ## Architecture decisions
 
@@ -26,4 +28,4 @@
 - [ADR-004: Mutex- and condition-variable-based task queue](decisions/ADR-004-blocking-task-queue.md)
 - [ADR-005: POSIX worker pool built on the bounded task queue](decisions/ADR-005-worker-pool.md)
 
-The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. M5.4 error-path coverage includes allocation failure at each processor initialization boundary, ownership-preserving submission failures, worker errors, cleanup retries, and deterministic error-precedence regression. The application entry point remains a development placeholder; CLI integration and analytics aggregation are still future work. Queue and pool destruction require the caller to ensure that no other thread can still access the object.
+The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. M5.4 error-path coverage includes allocation failure at each processor initialization boundary, ownership-preserving submission failures, worker errors, cleanup retries, and deterministic error-precedence regression. M5.5 connects the processor to the application CLI, including sequential and parallel mode selection, worker and queue configuration, record output, and processing summaries. Per-worker analytics and aggregation remain future work. Queue and pool destruction require the caller to ensure that no other thread can still access the object.

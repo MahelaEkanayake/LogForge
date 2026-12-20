@@ -4,7 +4,7 @@
 
 The log reader provides a reusable file-ingestion component for LogForge. It reads one physical line at a time, normalizes the supported line ending, and converts a valid line into an independently owned `log_task_t` using the M1 task API.
 
-The reader is a library component. The current `src/main.c` remains a development placeholder, so the application executable does not yet expose a command-line log-processing workflow.
+The reader remains a reusable library component. The M5.5 application entry point in `src/main.c` invokes it indirectly through the log processor, exposing sequential and parallel file-processing modes through the command-line interface.
 
 ## 2. Input format
 

@@ -115,6 +115,8 @@ sole lifecycle caller for its internally created pool.
 
 ## 7. Scope boundaries
 
-The processor provides sequential and parallel record dispatch, but it does
-not yet implement per-worker severity statistics, aggregation, top-service
-analysis, benchmarking, or the application CLI. Those are later milestones.
+The processor provides sequential and parallel record dispatch. The M5.5
+application CLI configures these modes and displays records and processor
+counts. Per-worker severity statistics, aggregation, top-service analysis,
+JSON output, and benchmarking are not implemented here and remain later
+milestones.

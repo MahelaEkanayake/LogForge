@@ -13,6 +13,8 @@ HEADERS = $(wildcard include/*.h)
 OBJECTS = $(patsubst src/%.c,build/%.o,$(SOURCES))
 
 TARGET = build/logforge
+SANITIZED_TARGET = build/logforge_san
+TSAN_TARGET = build/logforge_tsan
 TEST_DIR = build/tests
 
 TEST_CFLAGS = $(CFLAGS) -Werror -UNDEBUG
@@ -46,7 +48,7 @@ TSAN_BINARIES = \
     $(TEST_DIR)/test_worker_pool_advanced_tsan \
     $(TEST_DIR)/test_log_processor_tsan
 
-.PHONY: all clean test test-sanitize test-tsan
+.PHONY: all clean test test-cli test-sanitize test-tsan
 
 all: $(TARGET)
 
@@ -123,7 +125,7 @@ $(TEST_DIR)/test_worker_pool_advanced_tsan: src/log_parser.c src/log_task.c src/
 $(TEST_DIR)/test_log_processor_tsan: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
-test: $(TEST_BINARIES)
+test: $(TARGET) $(TEST_BINARIES)
 	@echo "========== PARSER TESTS =========="
 	@./$(TEST_DIR)/test_log_parser
 	@echo
@@ -148,9 +150,22 @@ test: $(TEST_BINARIES)
 	@echo "========== LOG PROCESSOR TESTS =========="
 	@./$(TEST_DIR)/test_log_processor
 	@echo
+	@echo "========== CLI INTEGRATION TESTS =========="
+	@sh tests/test_cli.sh ./$(TARGET)
+	@echo
 	@echo "All LogForge tests passed."
 
-test-sanitize: $(SANITIZER_BINARIES)
+# Run only the application command-line integration tests.
+test-cli: $(TARGET)
+	@sh tests/test_cli.sh ./$(TARGET)
+
+$(SANITIZED_TARGET): $(SOURCES) $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) -o $@ $(SOURCES)
+
+$(TSAN_TARGET): $(SOURCES) $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) -o $@ $(SOURCES)
+
+test-sanitize: $(SANITIZER_BINARIES) $(SANITIZED_TARGET)
 	@echo "========== PARSER SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_parser_san
 	@echo
@@ -175,9 +190,12 @@ test-sanitize: $(SANITIZER_BINARIES)
 	@echo "========== LOG PROCESSOR SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_processor_san
 	@echo
+	@echo "========== CLI ADDRESS/UNDEFINED SANITIZER TESTS =========="
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 sh tests/test_cli.sh ./$(SANITIZED_TARGET)
+	@echo
 	@echo "All sanitizer tests passed."
 
-test-tsan: $(TSAN_BINARIES)
+test-tsan: $(TSAN_BINARIES) $(TSAN_TARGET)
 	@echo "========== THREADSANITIZER CONCURRENT QUEUE TEST =========="
 	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_task_queue_concurrent_tsan
 	@echo
@@ -189,6 +207,9 @@ test-tsan: $(TSAN_BINARIES)
 	@echo
 	@echo "========== THREADSANITIZER LOG PROCESSOR TEST =========="
 	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_log_processor_tsan
+	@echo
+	@echo "========== CLI THREADSANITIZER TESTS =========="
+	@TSAN_OPTIONS=halt_on_error=1 sh tests/test_cli.sh ./$(TSAN_TARGET)
 	@echo
 	@echo "All ThreadSanitizer tests passed."
 
