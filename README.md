@@ -2,7 +2,7 @@
 
 **LogForge** is a C-based log analytics engine under development. It is being built as a practical systems-programming project covering C, Linux/POSIX APIs, memory ownership, file I/O, concurrency, testing, debugging, and performance engineering.
 
-> **Project status:** M1 (log parsing and task ownership), M2 (dynamic file reading), and the standalone M3 bounded task queue (circular buffer, mutex synchronization, condition-variable blocking operations, and graceful close/drain) are implemented and tested. The application entry point in `src/main.c` is still a development placeholder; the reader, queue, and worker lifecycle are not yet wired into an end-to-end analytics application.
+> **Project status:** M1 (log parsing and task ownership), M2 (dynamic file reading), M3 (bounded synchronized task queue), and M4 (POSIX worker thread pool) are implemented and tested. The application entry point in `src/main.c` is still a development placeholder: the reader, queue, and worker pool are reusable standalone components, but they are not yet wired into an end-to-end analytics application.
 
 ## Project goals
 
@@ -48,7 +48,7 @@ The repository includes an eight-record example at `data/sample.log`.
 LogForge/
 ├── include/       # Public interfaces and shared types
 ├── src/           # Application and component implementations
-├── tests/         # Unit, blocking, and concurrent tests
+├── tests/         # Unit, blocking, concurrent, and worker-pool tests
 ├── experiments/   # Standalone learning exercises
 ├── data/          # Sample log input
 ├── docs/          # Design, decisions, and testing documentation
@@ -95,7 +95,24 @@ M3 provides a standalone bounded FIFO queue of `log_task_t *` values:
 - Explicit ownership transfer: successful push transfers a task to the queue; successful pop transfers it to the consumer.
 - Queue destruction that releases tasks still owned by the queue, after all threads using it have terminated.
 
-The queue is tested as an independent component. It is not yet connected to `src/main.c`, and there is no complete application producer/worker thread pool yet.
+The queue is tested as an independent component. It is not yet connected to `src/main.c`; the worker pool described below is also a reusable standalone component.
+
+### M4 — POSIX worker thread pool
+
+M4 provides a fixed-size worker pool built on the M3 bounded queue:
+
+- An opaque `worker_pool_t` interface with create, start, submit, shutdown, and destroy operations.
+- A configurable worker count and bounded queue capacity.
+- Stable per-worker argument records and worker IDs in the range `[0, worker_count)`.
+- Blocking task submission when the queue is full, with queue closure waking blocked submitters.
+- Explicit task ownership: successful submission transfers ownership to the pool; each worker destroys its task after the callback returns.
+- Graceful shutdown that closes the queue, drains accepted tasks, and joins created workers.
+- Startup rollback when `pthread_create()` fails, including cleanup after partial worker creation.
+- A shared callback context whose lifetime and synchronization remain the caller's responsibility.
+
+The callback borrows the task pointer and must not free or retain it after returning. Callbacks must not shut down their own pool or submit recursively to the same bounded pool. Pool lifecycle operations (`start`, `shutdown`, and `destroy`) must be externally serialized. Before destruction, the application must ensure that all outstanding submissions have returned.
+
+The worker pool is not yet connected to the file reader or `src/main.c`; end-to-end log processing and statistics remain future milestones.
 
 ## Build and test
 
@@ -109,25 +126,25 @@ make
 ./build/logforge
 ```
 
-Run all five parser, task, reader, task-queue, and concurrent task-queue test suites:
+Run the parser, task, reader, queue, worker-pool, and advanced worker-pool test suites:
 
 ```bash
 make test
 ```
 
-Run all five suites with AddressSanitizer, UndefinedBehaviorSanitizer, and leak detection:
+Run all suites with AddressSanitizer, UndefinedBehaviorSanitizer, and leak detection:
 
 ```bash
 make test-sanitize
 ```
 
-Run the concurrent queue stress test with ThreadSanitizer:
+Run the concurrent queue and worker-pool suites with ThreadSanitizer:
 
 ```bash
 make test-tsan
 ```
 
-Build products and test executables are placed under `build/`, which is ignored by Git. Sanitizer targets require a compiler/runtime with the corresponding sanitizer support.
+Build products and test executables are placed under `build/`, which is ignored by Git. The advanced worker-pool tests use GNU linker wrapping (`-Wl,--wrap`) to inject `pthread_create()` failures and observe the blocked-producer condition wait. Those targets are intended for the GCC/GNU ld Linux toolchain. Sanitizer targets require a compiler/runtime with the corresponding sanitizer support.
 
 ## Documentation
 
@@ -137,13 +154,16 @@ Build products and test executables are placed under `build/`, which is ignored 
 - [Log task and memory ownership](docs/design/log_task_ownership.md)
 - [Log reader design](docs/design/log_reader.md)
 - [Bounded task queue design](docs/design/task_queue.md)
+- [Worker pool design](docs/design/worker_pool.md)
 - [M1 test plan](docs/testing/m1_test_plan.md)
 - [M2 test plan](docs/testing/m2_test_plan.md)
 - [M3 task queue test plan](docs/testing/task_queue_test_plan.md)
+- [M4 worker pool test plan](docs/testing/worker_pool_test_plan.md)
 - [ADR-001: In-place parsing](docs/decisions/ADR-001-in-place-parsing.md)
 - [ADR-002: Task-owned input buffer](docs/decisions/ADR-002-task-owned-input-buffer.md)
 - [ADR-003: Dynamic file reader](docs/decisions/ADR-003-dynamic-file-reader.md)
 - [ADR-004: Blocking synchronized task queue](docs/decisions/ADR-004-blocking-task-queue.md)
+- [ADR-005: POSIX worker pool built on the bounded task queue](docs/decisions/ADR-005-worker-pool.md)
 
 ## Development roadmap
 
@@ -151,9 +171,9 @@ Build products and test executables are placed under `build/`, which is ignored 
 |---|---|---|
 | M1 | Log records, parser, task creation, and ownership | Completed |
 | M2 | File reader and dynamic input handling | Completed |
-| M3 | Bounded queue, mutex, condition variables, close and drain | Implemented; final integration/review ongoing |
-| M4 | Configurable POSIX worker thread pool and application integration | Planned |
-| M5 | Sequential and parallel log processing | Planned |
+| M3 | Bounded queue, mutex, condition variables, close and drain | Completed and tested |
+| M4 | Configurable POSIX worker thread pool and lifecycle | Completed and tested |
+| M5 | Connect the reader and worker pool for sequential and parallel log processing | Planned |
 | M6 | Per-worker statistics and aggregation | Planned |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
 | M8 | Benchmarking and performance analysis | Planned |
@@ -171,4 +191,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue is implemented and independently tested; end-to-end application integration and the configurable worker pool remain future work.
+Documentation describes the implementation that exists today. The bounded queue and worker pool are implemented and independently tested. End-to-end application integration, analytics, and aggregation remain future work.
