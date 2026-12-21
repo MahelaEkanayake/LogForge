@@ -116,7 +116,9 @@ calling thread.
 - M6.3.5: add processor and CLI regression coverage for per-service results,
   partial results, result destruction, aggregation failures, and
   sequential/parallel equivalence. **Completed.**
-- M6.3.6: extend stress and performance validation for high-cardinality inputs.
+- M6.3.6: validate repeated table growth, retained-entry lookup, sequential
+  processing, parallel worker-table aggregation, and result destruction with
+  a deterministic high-cardinality input. **Completed.**
 
 ## 7. Processor integration and result ownership
 
@@ -136,3 +138,19 @@ The result owns its service table. Callers must zero-initialize results before
 first use, destroy any prior result before reuse, and call
 `log_processor_result_destroy()` after inspection, including when processing
 returns an error. The CLI follows this lifecycle on success and error paths.
+
+
+## 8. High-cardinality validation
+
+The M6.3.6 regression in `tests/test_high_cardinality.c` generates 4,096
+distinct service names and 128 additional records for one shared service. It
+processes the 4,224-record fixture sequentially and with four workers, then
+checks aggregate severity totals, all 4,097 service entries, each service's
+severity distribution, the documented 75% maximum load factor, and result
+destruction. The parallel run uses a bounded
+queue of 17 tasks. The test runs in the normal, AddressSanitizer/
+UndefinedBehaviorSanitizer, and ThreadSanitizer suites.
+
+This is a deterministic correctness/stress test, not a benchmark. It uses no
+wall-clock pass/fail threshold. Systematic throughput, latency, and scalability
+measurements remain in the M8 benchmarking scope. See the [M6.3.6 test plan](../testing/high_cardinality_test_plan.md).

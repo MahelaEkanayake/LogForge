@@ -16,6 +16,9 @@ TARGET = build/logforge
 SANITIZED_TARGET = build/logforge_san
 TSAN_TARGET = build/logforge_tsan
 TEST_DIR = build/tests
+PROCESSOR_SOURCES = src/log_parser.c src/log_task.c src/log_reader.c \
+                    src/task_queue.c src/worker_pool.c src/log_stats.c \
+                    src/log_processor.c
 
 TEST_CFLAGS = $(CFLAGS) -Werror -UNDEBUG
 SANITIZER_FLAGS = -O1 -fsanitize=address,undefined \
@@ -32,7 +35,8 @@ TEST_BINARIES = \
     $(TEST_DIR)/test_worker_pool_advanced \
     $(TEST_DIR)/test_log_processor \
     $(TEST_DIR)/test_log_stats \
-    $(TEST_DIR)/test_log_service_table
+    $(TEST_DIR)/test_log_service_table \
+    $(TEST_DIR)/test_high_cardinality
 
 SANITIZER_BINARIES = \
     $(TEST_DIR)/test_log_parser_san \
@@ -44,15 +48,17 @@ SANITIZER_BINARIES = \
     $(TEST_DIR)/test_worker_pool_advanced_san \
     $(TEST_DIR)/test_log_processor_san \
     $(TEST_DIR)/test_log_stats_san \
-    $(TEST_DIR)/test_log_service_table_san
+    $(TEST_DIR)/test_log_service_table_san \
+    $(TEST_DIR)/test_high_cardinality_san
 
 TSAN_BINARIES = \
     $(TEST_DIR)/test_task_queue_concurrent_tsan \
     $(TEST_DIR)/test_worker_pool_tsan \
     $(TEST_DIR)/test_worker_pool_advanced_tsan \
-    $(TEST_DIR)/test_log_processor_tsan
+    $(TEST_DIR)/test_log_processor_tsan \
+    $(TEST_DIR)/test_high_cardinality_tsan
 
-.PHONY: all clean test test-cli test-stats test-sanitize test-tsan
+.PHONY: all clean test test-cli test-stats test-cardinality test-sanitize test-tsan
 
 all: $(TARGET)
 
@@ -91,6 +97,9 @@ $(TEST_DIR)/test_worker_pool_advanced: src/log_parser.c src/log_task.c src/task_
 $(TEST_DIR)/test_log_processor: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
+$(TEST_DIR)/test_high_cardinality: $(PROCESSOR_SOURCES) tests/test_high_cardinality.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
+
 $(TEST_DIR)/test_log_stats: src/log_stats.c tests/test_log_stats.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
@@ -123,6 +132,9 @@ $(TEST_DIR)/test_worker_pool_advanced_san: src/log_parser.c src/log_task.c src/t
 $(TEST_DIR)/test_log_processor_san: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
+$(TEST_DIR)/test_high_cardinality_san: $(PROCESSOR_SOURCES) tests/test_high_cardinality.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
+
 $(TEST_DIR)/test_log_stats_san: src/log_stats.c tests/test_log_stats.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
@@ -141,6 +153,9 @@ $(TEST_DIR)/test_worker_pool_advanced_tsan: src/log_parser.c src/log_task.c src/
 
 $(TEST_DIR)/test_log_processor_tsan: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
+
+$(TEST_DIR)/test_high_cardinality_tsan: $(PROCESSOR_SOURCES) tests/test_high_cardinality.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
 test: $(TARGET) $(TEST_BINARIES)
 	@echo "========== PARSER TESTS =========="
@@ -176,6 +191,9 @@ test: $(TARGET) $(TEST_BINARIES)
 	@echo "========== SERVICE TABLE TESTS =========="
 	@./$(TEST_DIR)/test_log_service_table
 	@echo
+	@echo "========== HIGH-CARDINALITY PROCESSOR TESTS =========="
+	@./$(TEST_DIR)/test_high_cardinality
+	@echo
 	@echo "All LogForge tests passed."
 
 # Run only the application command-line integration tests.
@@ -189,6 +207,10 @@ test-stats: $(TEST_DIR)/test_log_stats $(TEST_DIR)/test_log_service_table
 	@echo
 	@echo "========== SERVICE TABLE TESTS =========="
 	@./$(TEST_DIR)/test_log_service_table
+
+# Run the sequential/parallel high-cardinality processor regression.
+test-cardinality: $(TEST_DIR)/test_high_cardinality
+	@./$(TEST_DIR)/test_high_cardinality
 
 $(SANITIZED_TARGET): $(SOURCES) $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) -o $@ $(SOURCES)
@@ -230,6 +252,9 @@ test-sanitize: $(SANITIZER_BINARIES) $(SANITIZED_TARGET)
 	@echo "========== SERVICE TABLE SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_service_table_san
 	@echo
+	@echo "========== HIGH-CARDINALITY PROCESSOR SANITIZER TESTS =========="
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_high_cardinality_san
+	@echo
 	@echo "All sanitizer tests passed."
 
 test-tsan: $(TSAN_BINARIES) $(TSAN_TARGET)
@@ -244,6 +269,9 @@ test-tsan: $(TSAN_BINARIES) $(TSAN_TARGET)
 	@echo
 	@echo "========== THREADSANITIZER LOG PROCESSOR TEST =========="
 	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_log_processor_tsan
+	@echo
+	@echo "========== HIGH-CARDINALITY PROCESSOR THREADSANITIZER TESTS =========="
+	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_high_cardinality_tsan
 	@echo
 	@echo "========== CLI THREADSANITIZER TESTS =========="
 	@TSAN_OPTIONS=halt_on_error=1 sh tests/test_cli.sh ./$(TSAN_TARGET)

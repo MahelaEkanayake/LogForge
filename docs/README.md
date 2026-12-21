@@ -11,7 +11,7 @@
 - [Log processor design — M5/M6](design/log_processor.md)
 - [Per-worker statistics design — M6](design/log_stats.md)
 - [Per-service statistics design — M6.3](design/service_statistics.md)
-- [Command-line interface design — M5.5](design/cli.md)
+- [Command-line interface design](design/cli.md)
 
 ## Testing
 
@@ -20,7 +20,8 @@
 - [M3 task queue test plan](testing/task_queue_test_plan.md)
 - [M4 worker pool test plan](testing/worker_pool_test_plan.md)
 - [M5 log processor test plan](testing/log_processor_test_plan.md)
-- [CLI integration test plan — M5.5](testing/cli_test_plan.md)
+- [CLI integration test plan](testing/cli_test_plan.md)
+- [High-cardinality statistics test plan — M6.3.6](testing/high_cardinality_test_plan.md)
 
 ## Architecture decisions
 
@@ -30,4 +31,4 @@
 - [ADR-004: Mutex- and condition-variable-based task queue](decisions/ADR-004-blocking-task-queue.md)
 - [ADR-005: POSIX worker pool built on the bounded task queue](decisions/ADR-005-worker-pool.md)
 
-The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. M5.4 error-path coverage includes allocation failure at each processor initialization boundary, ownership-preserving submission failures, worker errors, cleanup retries, and deterministic error-precedence regression. M5.5 connects the processor to the application CLI. M6.1 adds checked statistics primitives; M6.2 integrates worker-local severity counters; M6.3 adds worker-owned service tables, post-shutdown service aggregation, result ownership, and CLI service summaries. Queue and pool destruction require the caller to ensure that no other thread can still access the object.
+The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. M5.4 error-path coverage includes allocation failure at each processor initialization boundary, ownership-preserving submission failures, worker errors, cleanup retries, and deterministic error-precedence regression. M5.5 connects the processor to the application CLI. M6.1 adds checked statistics primitives; M6.2 integrates worker-local severity counters; M6.3 adds worker-owned service tables, post-shutdown service aggregation, result ownership, CLI service summaries, and high-cardinality stress validation (M6.3.6). The dedicated M6.3.6 test processes 4,096 distinct service names plus 128 shared-service records in both sequential and parallel modes. Queue and pool destruction require the caller to ensure that no other thread can still access the object.

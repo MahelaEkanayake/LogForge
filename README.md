@@ -2,7 +2,7 @@
 
 **LogForge** is a C-based log analytics engine under development. It is being built as a practical systems-programming project covering C, Linux/POSIX APIs, memory ownership, file I/O, concurrency, testing, debugging, and performance engineering.
 
-> **Project status:** M1–M5.5 are implemented and tested. M6.1–M6.2 provide checked worker statistics and severity aggregation. M6.3 adds worker-owned per-service tables, post-shutdown aggregation, result ownership, and CLI service summaries; sequential, parallel, sanitizer, and concurrency regression tests cover the integration.
+> **Project status:** M1–M5.5 are implemented and tested. M6.1–M6.3.6 complete checked worker statistics, per-service aggregation, CLI summaries, and high-cardinality stress validation. Sanitizer and concurrency regression coverage is maintained throughout development.
 
 ## Project goals
 
@@ -65,7 +65,7 @@ record/severity totals. Parallel record output is not guaranteed to follow
 input order. See [the CLI design](docs/design/cli.md) for the full interface
 and exit-status contract.
 
-The repository includes an eight-record example at `data/sample.log`.
+The repository includes an eight-record example at `data/sample.log`. High-cardinality sequential and parallel statistics validation is available with `make test-cardinality`; see the [M6.3.6 test plan](docs/testing/high_cardinality_test_plan.md).
 
 ## Technology
 
@@ -231,7 +231,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 | M3 | Bounded queue, mutex, condition variables, close and drain | Completed and tested |
 | M4 | Configurable POSIX worker thread pool and lifecycle | Completed and tested |
 | M5 | Sequential and parallel processing engine, ownership, error-path regression, and CLI | Completed and tested |
-| M6 | Per-worker severity and per-service statistics, aggregation, and CLI summaries | In progress (M6.1–M6.3.5) |
+| M6 | Per-worker severity and per-service statistics, aggregation, CLI summaries, and high-cardinality validation | Completed (M6.1–M6.3.6) |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
 | M8 | Benchmarking and performance analysis | Planned |
 | M9 | Release workflow and complete engineering documentation | Planned |
@@ -248,4 +248,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, and CLI service summaries are implemented and tested. Top-service ranking and benchmarking remain future work.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, and the M6.3.6 high-cardinality regression are implemented and tested. Top-service ranking and benchmarking remain future work.

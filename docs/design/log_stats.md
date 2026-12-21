@@ -81,6 +81,8 @@ that a worker might still access.
 ## 5. Scope
 
 M6.2 implements severity counters; M6.3 adds per-worker service tables and
-merges them into result-owned service statistics. The CLI prints distinct
-service count and each service's total and severity distribution. Ranking,
-JSON output, and benchmarking are separate later stages.
+merges them into result-owned service statistics. The CLI prints the distinct
+service count and each service's total and severity distribution. M6.3.6 adds a
+high-cardinality correctness/stress regression covering 4,096 distinct service
+names in sequential and parallel processing. Service ranking and JSON output
+remain future work; systematic benchmarking is tracked separately under M8.

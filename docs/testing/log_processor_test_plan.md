@@ -171,5 +171,8 @@ extracting the updated archive.
 - Thread-startup rollback is tested both at the worker-pool level by the M4
   advanced tests and at the processor level through `pthread_create()` failure
   injection in `tests/test_log_processor.c`.
-- Per-service analytics, error-prone service ranking, benchmark tooling, and CLI
-  presentation of aggregate severity totals remain later M6 stages.
+- Per-service analytics and CLI service summaries are covered by M6.3.5.
+- High-cardinality sequential and parallel processing is covered by the
+  [M6.3.6 high-cardinality test plan](high_cardinality_test_plan.md).
+- Error-prone service ranking and JSON output remain future feature work;
+  systematic benchmark tooling is tracked under M8.

@@ -2,11 +2,10 @@
 
 ## 1. Purpose
 
-The M5.5 command-line interface connects the LogForge application entry point
-(`src/main.c`) to the sequential and parallel processing APIs. It provides a
-small, explicit interface for selecting an input file and processing mode. The
-processor now returns per-severity aggregates (M6.2), but displaying those
-analytics in the CLI is deferred to a later M6 stage.
+The command-line interface connects the LogForge application entry point
+(`src/main.c`) to the sequential and parallel processing APIs. It provides an
+explicit interface for selecting an input file and processing mode, displays
+processed records, and reports processor totals and per-service statistics.
 
 ## 2. Invocation
 
@@ -44,16 +43,20 @@ such as `--input=PATH` are not supported.
   invalid-record count. Their presence does not by itself make the command
   fail.
 - After processing, the CLI prints lines read, records accepted, records
-  processed, and invalid records. Parallel mode also reports worker count and
-  queue capacity.
+  processed, invalid records, and the number of distinct services.
+- The CLI then prints one line per service containing its total record count
+  and DEBUG, INFO, WARNING, and ERROR counts. Rows follow hash-table slot
+  traversal order; they are not ranked by record or error count.
+- Parallel mode also reports the configured worker count and queue capacity.
 - If processing fails, the CLI reports the processor error and any available
   partial result counts to standard error.
 
 The callback emits one `fprintf()` operation per complete record line. POSIX
 stdio stream locking prevents concurrent worker callbacks from interleaving
-individual calls to the same `stdout` stream. The CLI does not maintain shared mutable analytics state. Per-worker severity
-aggregation is performed inside the processing engine; the CLI does not yet
-render the severity totals. Per-service aggregation belongs to a later M6 stage.
+individual calls to the same `stdout` stream. The CLI does not maintain shared
+mutable analytics state. Severity and per-service aggregation are performed
+inside the processing engine; the CLI renders the per-service results after
+processing completes.
 
 ## 4. Exit status
 
@@ -69,7 +72,7 @@ Malformed input records are counted and skipped; processing can still return
 
 ## 5. Scope boundaries
 
-The CLI provides configuration, record display, and processor-result reporting.
-It does not yet display severity histograms, and it does not implement
-per-service aggregation, top-error service ranking, JSON output, or
-benchmarking. Those remain later milestones.
+The CLI provides configuration, record display, processing totals, and
+per-service severity summaries. It does not yet rank services by error count,
+provide JSON output, or include benchmark reporting. Those are separate future
+work; benchmarking is tracked under M8.

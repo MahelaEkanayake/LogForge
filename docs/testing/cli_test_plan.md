@@ -32,11 +32,14 @@ component and processor tests.
 - Parallel dispatch with a small configured queue and reporting of the
   selected queue capacity.
 - Correct record output and summary counts for valid and malformed lines.
+- Distinct service count and per-service record/severity summaries in both
+  sequential and parallel modes.
 - Missing input file reporting with a processing-failure exit status.
 
-The test fixture contains two valid records and one malformed line. Both
+The CLI fixture contains two valid records and one malformed line. Both
 processing modes must report three lines read, two accepted records, two
-completed callbacks, and one invalid record.
+completed callbacks, one invalid record, two distinct services, and the
+per-service totals for `auth` and `database`.
 
 ## 4. Expected exit statuses
 

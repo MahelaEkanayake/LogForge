@@ -162,4 +162,6 @@ statistics or worker-shutdown errors.
 M6.2 implements per-worker severity counting and aggregation. M6.3 adds
 per-worker service tables, post-shutdown service aggregation, result ownership,
 and CLI presentation of distinct services and service-level severity totals.
-Top-service ranking, JSON output, and benchmarking remain future work.
+M6.3.6 validates the sequential and parallel processor paths with a generated
+input containing 4,096 distinct service names. Top-service ranking and JSON
+output remain future work; systematic benchmarking is tracked under M8.
