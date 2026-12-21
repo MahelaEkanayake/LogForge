@@ -22,17 +22,45 @@ static size_t wrapped_malloc_calls;
 static size_t fail_on_wrapped_malloc_call;
 static size_t wrapped_calloc_calls;
 static size_t fail_on_wrapped_calloc_call;
+static pthread_t allocation_fault_thread;
+static atomic_int allocation_fault_thread_valid = ATOMIC_VAR_INIT(0);
 
+static int allocation_fault_is_enabled_for_this_thread(void)
+{
+    return atomic_load_explicit(
+               &allocation_fault_thread_valid,
+               memory_order_acquire
+           ) != 0 &&
+           pthread_equal(pthread_self(), allocation_fault_thread);
+}
+
+static void begin_allocation_fault_test(void)
+{
+    allocation_fault_thread = pthread_self();
+    atomic_store_explicit(
+        &allocation_fault_thread_valid, 1, memory_order_release
+    );
+}
+
+static void end_allocation_fault_test(void)
+{
+    atomic_store_explicit(
+        &allocation_fault_thread_valid, 0, memory_order_release
+    );
+}
 
 void *__real_malloc(size_t size);
 void *__wrap_malloc(size_t size)
 {
-    ++wrapped_malloc_calls;
+    if (allocation_fault_is_enabled_for_this_thread() &&
+        fail_on_wrapped_malloc_call != 0 &&
+        wrapped_malloc_calls < fail_on_wrapped_malloc_call) {
+        ++wrapped_malloc_calls;
 
-    if (fail_on_wrapped_malloc_call != 0 &&
-        wrapped_malloc_calls == fail_on_wrapped_malloc_call) {
-        errno = ENOMEM;
-        return NULL;
+        if (wrapped_malloc_calls == fail_on_wrapped_malloc_call) {
+            errno = ENOMEM;
+            return NULL;
+        }
     }
 
     return __real_malloc(size);
@@ -41,12 +69,15 @@ void *__wrap_malloc(size_t size)
 void *__real_calloc(size_t count, size_t size);
 void *__wrap_calloc(size_t count, size_t size)
 {
-    ++wrapped_calloc_calls;
+    if (allocation_fault_is_enabled_for_this_thread() &&
+        fail_on_wrapped_calloc_call != 0 &&
+        wrapped_calloc_calls < fail_on_wrapped_calloc_call) {
+        ++wrapped_calloc_calls;
 
-    if (fail_on_wrapped_calloc_call != 0 &&
-        wrapped_calloc_calls == fail_on_wrapped_calloc_call) {
-        errno = ENOMEM;
-        return NULL;
+        if (wrapped_calloc_calls == fail_on_wrapped_calloc_call) {
+            errno = ENOMEM;
+            return NULL;
+        }
     }
 
     return __real_calloc(count, size);
@@ -391,6 +422,55 @@ static void assert_aggregate_severity_counts(
 }
 
 
+static void assert_service_statistics(
+    const log_service_table_t *table,
+    const char *service_name,
+    size_t total,
+    size_t debug_count,
+    size_t info_count,
+    size_t warning_count,
+    size_t error_count
+)
+{
+    const log_service_stats_t *service = NULL;
+    assert(log_service_table_find(table, service_name, &service) == LOG_STATS_OK);
+    assert(service != NULL);
+    assert(service->records_processed == total);
+    assert(service->severity_counts[LOG_DEBUG] == debug_count);
+    assert(service->severity_counts[LOG_INFO] == info_count);
+    assert(service->severity_counts[LOG_WARNING] == warning_count);
+    assert(service->severity_counts[LOG_ERROR] == error_count);
+}
+
+
+static void assert_service_tables_equal(
+    const log_service_table_t *left,
+    const log_service_table_t *right
+)
+{
+    assert(left != NULL);
+    assert(right != NULL);
+    assert(left->count == right->count);
+
+    for (size_t slot = 0; slot < left->capacity; slot++) {
+        const log_service_stats_t *left_entry = &left->entries[slot];
+        if (left_entry->service_name == NULL) {
+            continue;
+        }
+
+        const log_service_stats_t *right_entry = NULL;
+        assert(log_service_table_find(
+            right, left_entry->service_name, &right_entry
+        ) == LOG_STATS_OK);
+        assert(right_entry->records_processed == left_entry->records_processed);
+        for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
+            assert(right_entry->severity_counts[level] ==
+                   left_entry->severity_counts[level]);
+        }
+    }
+}
+
+
 /* Create a temporary file containing the supplied data. */
 static int create_temp_file(
     char *path,
@@ -681,6 +761,10 @@ static void test_sequential_processing(void)
     assert_aggregate_severity_counts(
         &result.aggregate_stats, 3, 0, 1, 1, 1
     );
+    assert(result.service_stats.count == 3U);
+    assert_service_statistics(&result.service_stats, "auth", 1, 0, 1, 0, 0);
+    assert_service_statistics(&result.service_stats, "database", 1, 0, 0, 0, 1);
+    assert_service_statistics(&result.service_stats, "network", 1, 0, 0, 1, 0);
 
     assert(capture.callback_count == 3);
     assert(capture.incorrect_worker_ids == 0);
@@ -711,6 +795,8 @@ static void test_sequential_processing(void)
     unlink(path);
 
     printf("[PASS] Sequential processing, ordering and statistics\n");
+
+    log_processor_result_destroy(&result);
 }
 
 static void test_sequential_reader_io_error(void)
@@ -756,6 +842,8 @@ static void test_sequential_reader_io_error(void)
     assert_aggregate_severity_counts(
         &result.aggregate_stats, 1, 0, 1, 0, 0
     );
+    assert(result.service_stats.count == 1U);
+    assert_service_statistics(&result.service_stats, "api", 1, 0, 1, 0, 0);
 
     assert(capture.callback_count == 1);
 
@@ -767,6 +855,8 @@ static void test_sequential_reader_io_error(void)
     unlink(path);
 
     puts("[PASS] Sequential reader I/O error and partial results");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -802,6 +892,8 @@ static void test_empty_file(void)
     unlink(path);
 
     printf("[PASS] Empty-file processing\n");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -845,6 +937,8 @@ static void test_missing_file(void)
     assert(capture.callback_count == 0);
 
     printf("[PASS] Missing-file handling\n");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -888,6 +982,8 @@ static void test_invalid_arguments(void)
     ) == LOG_PROCESSOR_INVALID_ARGUMENT);
 
     printf("[PASS] Invalid sequential processor arguments\n");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -943,6 +1039,8 @@ static void test_parallel_startup_failure(size_t fail_on_call)
     } else {
         puts("[PASS] Processor cleanup after partial worker creation failure");
     }
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1003,6 +1101,14 @@ static void test_parallel_processing(void)
     assert_aggregate_severity_counts(
         &result.aggregate_stats, 8, 1, 3, 2, 2
     );
+    assert(result.service_stats.count == 7U);
+    assert_service_statistics(&result.service_stats, "auth", 2, 0, 2, 0, 0);
+    assert_service_statistics(&result.service_stats, "database", 1, 0, 0, 0, 1);
+    assert_service_statistics(&result.service_stats, "network", 1, 0, 0, 1, 0);
+    assert_service_statistics(&result.service_stats, "engine", 1, 1, 0, 0, 0);
+    assert_service_statistics(&result.service_stats, "storage", 1, 0, 0, 0, 1);
+    assert_service_statistics(&result.service_stats, "api", 1, 0, 0, 1, 0);
+    assert_service_statistics(&result.service_stats, "cache", 1, 0, 1, 0, 0);
 
     assert(capture.callback_count == 8);
     assert(capture.incorrect_worker_ids == 0);
@@ -1032,6 +1138,8 @@ static void test_parallel_processing(void)
     printf("[PASS] Parallel processing with four workers\n");
     printf("[PASS] Unique worker IDs and concurrent callbacks\n");
     printf("[PASS] Parallel processing statistics and queue draining\n");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1092,6 +1200,8 @@ static void test_parallel_shutdown_retries_join_failure(void)
     puts(
         "[PASS] Parallel shutdown retries after temporary pthread_join failure"
     );
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1148,6 +1258,13 @@ static void test_sequential_parallel_statistics_equivalence(void)
 
     assert(parallel_result.aggregate_stats.records_processed ==
            sequential_result.aggregate_stats.records_processed);
+    assert_service_tables_equal(
+        &sequential_result.service_stats,
+        &parallel_result.service_stats
+    );
+    assert_service_statistics(
+        &parallel_result.service_stats, "engine", 1, 1, 0, 0, 0
+    );
 
     for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
         assert(
@@ -1166,6 +1283,9 @@ static void test_sequential_parallel_statistics_equivalence(void)
     assert(unlink(path) == 0);
 
     puts("[PASS] Sequential and parallel severity statistics are identical");
+
+    log_processor_result_destroy(&sequential_result);
+    log_processor_result_destroy(&parallel_result);
 }
 
 
@@ -1228,6 +1348,8 @@ static void test_parallel_reader_io_error(void)
     unlink(path);
 
     puts("[PASS] Parallel reader I/O error and graceful queue draining");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1343,6 +1465,8 @@ static void test_parallel_submission_failure_ownership(void)
     puts(
         "[PASS] Previously accepted tasks drain during shutdown"
     );
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1443,6 +1567,8 @@ static void test_parallel_worker_error_propagation(void)
     puts("[PASS] Worker queue error propagates to processor");
     puts("[PASS] Partial processing results remain accurate");
     puts("[PASS] Pending tasks are destroyed after worker failure");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1537,6 +1663,8 @@ static void test_parallel_reader_error_precedes_worker_shutdown_error(void)
     puts(
         "[PASS] Accepted work is completed and released during combined failure"
     );
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1554,6 +1682,7 @@ static void test_sequential_reader_structure_allocation_failure(void)
     capture_context_t capture = {0};
     log_processor_result_t result = {0};
 
+    begin_allocation_fault_test();
     wrapped_calloc_calls = 0;
     fail_on_wrapped_calloc_call = 1;
 
@@ -1562,6 +1691,7 @@ static void test_sequential_reader_structure_allocation_failure(void)
     );
 
     fail_on_wrapped_calloc_call = 0;
+    end_allocation_fault_test();
 
     assert(wrapped_calloc_calls == 1);
     assert(status == LOG_PROCESSOR_NO_MEMORY);
@@ -1573,6 +1703,8 @@ static void test_sequential_reader_structure_allocation_failure(void)
 
     assert(unlink(path) == 0);
     puts("[PASS] Sequential processor maps reader allocation failure");
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1587,6 +1719,7 @@ static void test_sequential_task_allocation_failure(size_t fail_on_call)
     capture_context_t capture = {0};
     log_processor_result_t result = {0};
 
+    begin_allocation_fault_test();
     wrapped_malloc_calls = 0;
     fail_on_wrapped_malloc_call = fail_on_call;
 
@@ -1595,24 +1728,28 @@ static void test_sequential_task_allocation_failure(size_t fail_on_call)
     );
 
     fail_on_wrapped_malloc_call = 0;
+    end_allocation_fault_test();
 
     assert(wrapped_malloc_calls == fail_on_call);
     assert(status == LOG_PROCESSOR_NO_MEMORY);
-    assert(result.lines_read == (fail_on_call <= 2 ? 1U : 2U));
+    assert(result.lines_read == (fail_on_call <= 3 ? 1U : 2U));
     assert(result.records_accepted == (fail_on_call <= 2 ? 0U : 1U));
     assert(result.records_processed == (fail_on_call <= 2 ? 0U : 1U));
     assert(result.invalid_records == 0);
     assert_aggregate_severity_counts(
         &result.aggregate_stats,
-        fail_on_call <= 2 ? 0U : 1U,
+        fail_on_call <= 3 ? 0U : 1U,
         0,
-        fail_on_call <= 2 ? 0U : 1U,
+        fail_on_call <= 3 ? 0U : 1U,
         0,
         0
     );
+    assert(result.service_stats.count == (fail_on_call <= 3 ? 0U : 1U));
     assert(capture.callback_count == (fail_on_call <= 2 ? 0U : 1U));
 
     assert(unlink(path) == 0);
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1640,6 +1777,7 @@ static void test_parallel_initialization_allocation_failure(
     capture_context_t capture = {0};
     log_processor_result_t result = {0};
 
+    begin_allocation_fault_test();
     wrapped_calloc_calls = 0;
     fail_on_wrapped_calloc_call = fail_on_call;
 
@@ -1648,13 +1786,9 @@ static void test_parallel_initialization_allocation_failure(
     );
 
     fail_on_wrapped_calloc_call = 0;
+    end_allocation_fault_test();
 
-    size_t expected_calloc_calls = fail_on_call;
-    if (fail_on_call >= 3 && fail_on_call <= 5) {
-        /* worker_pool_create() attempts all three metadata allocations. */
-        expected_calloc_calls = 5;
-    }
-    assert(wrapped_calloc_calls == expected_calloc_calls);
+    assert(wrapped_calloc_calls == fail_on_call);
     assert(status == LOG_PROCESSOR_NO_MEMORY);
     assert(result.lines_read == 0);
     assert(result.records_accepted == 0);
@@ -1666,6 +1800,8 @@ static void test_parallel_initialization_allocation_failure(
     assert(capture.callback_count == 0);
 
     assert(unlink(path) == 0);
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1686,6 +1822,7 @@ static void test_parallel_task_allocation_failure_drains_accepted_work(
     capture_context_t capture = {0};
     log_processor_result_t result = {0};
 
+    begin_allocation_fault_test();
     wrapped_malloc_calls = 0;
     fail_on_wrapped_malloc_call = fail_on_call;
 
@@ -1694,6 +1831,7 @@ static void test_parallel_task_allocation_failure_drains_accepted_work(
     );
 
     fail_on_wrapped_malloc_call = 0;
+    end_allocation_fault_test();
 
     assert(wrapped_malloc_calls == fail_on_call);
     assert(status == LOG_PROCESSOR_NO_MEMORY);
@@ -1708,6 +1846,8 @@ static void test_parallel_task_allocation_failure_drains_accepted_work(
     assert(strcmp(capture.messages[0], "First accepted record") == 0);
 
     assert(unlink(path) == 0);
+
+    log_processor_result_destroy(&result);
 }
 
 
@@ -1774,6 +1914,46 @@ static void test_parallel_invalid_arguments(void)
     assert(result.invalid_records == 0);
 
     printf("[PASS] Invalid parallel processor arguments\n");
+
+    log_processor_result_destroy(&result);
+}
+
+
+
+static void test_processor_result_destroy_resets_owned_service_table(void)
+{
+    log_processor_result_t result = {
+        .lines_read = 9U,
+        .records_accepted = 8U,
+        .records_processed = 7U,
+        .invalid_records = 1U
+    };
+    log_record_t record = {
+        .timestamp = "2026-12-21T10:00:00",
+        .level = LOG_INFO,
+        .service = "api",
+        .message = "request"
+    };
+
+    assert(log_service_table_record(
+        &result.service_stats, "api", &record
+    ) == LOG_STATS_OK);
+
+    log_processor_result_destroy(&result);
+
+    assert(result.lines_read == 0U);
+    assert(result.records_accepted == 0U);
+    assert(result.records_processed == 0U);
+    assert(result.invalid_records == 0U);
+    assert(result.service_stats.entries == NULL);
+    assert(result.service_stats.capacity == 0U);
+    assert(result.service_stats.count == 0U);
+
+    /* Destruction is idempotent for a reset result and safe for NULL. */
+    log_processor_result_destroy(&result);
+    log_processor_result_destroy(NULL);
+
+    puts("[PASS] Processor result destruction releases and resets service statistics");
 }
 
 
@@ -1813,6 +1993,7 @@ int main(void)
     puts("[PASS] Parallel processor drains accepted work after task allocation failure");
 
     test_parallel_invalid_arguments();
+    test_processor_result_destroy_resets_owned_service_table();
 
     printf("\nAll log processor tests passed.\n");
 

@@ -46,6 +46,50 @@ log_stats_status_t log_stats_record(
 }
 
 
+/*
+ * Record severity and service statistics transactionally.
+ *
+ * Check the severity counters first. log_service_table_record() is itself
+ * failure-atomic, so once it succeeds the severity increments cannot fail.
+ */
+log_stats_status_t log_worker_stats_record(
+    log_worker_stats_t *worker_stats,
+    const log_record_t *record
+)
+{
+    if (worker_stats == NULL || record == NULL ||
+        record->service == NULL || record->service[0] == '\0') {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    unsigned int level = (unsigned int)record->level;
+
+    if (level >= (unsigned int)LOG_LEVEL_COUNT) {
+        return LOG_STATS_INVALID_LEVEL;
+    }
+
+    if (worker_stats->records_processed == SIZE_MAX ||
+        worker_stats->severity_counts[level] == SIZE_MAX) {
+        return LOG_STATS_OVERFLOW;
+    }
+
+    log_stats_status_t status = log_service_table_record(
+        &worker_stats->service_stats,
+        record->service,
+        record
+    );
+
+    if (status != LOG_STATS_OK) {
+        return status;
+    }
+
+    worker_stats->records_processed++;
+    worker_stats->severity_counts[level]++;
+
+    return LOG_STATS_OK;
+}
+
+
 log_stats_status_t log_stats_aggregate(
     const log_worker_stats_t *worker_stats,
     size_t worker_count,
@@ -308,270 +352,261 @@ static int log_service_table_place_entry(
  * ============================================================ */
 
 /*
- * Record one log record against a service.
+ * Add a pre-aggregated service entry to a table.
  *
- * Existing service:
- *   Update its counters after checking for overflow.
- *
- * New service:
- *   Copy its name, allocate storage if needed, and insert it.
- *
- * Resizing:
- *   Allocate a new array and rehash existing entries.
- *   Existing service-name allocations are transferred, not duplicated.
- *
- * On failure, the original table remains unchanged.
+ * Existing counters are checked before any are changed. New entries own a
+ * separate service-name copy. Resizing transfers existing name pointers only
+ * after the replacement array has been completely constructed.
  */
-log_stats_status_t log_service_table_record(
+static log_stats_status_t log_service_table_add_entry(
     log_service_table_t *table,
-    const char *service_name,
-    const log_record_t *record
+    const log_service_stats_t *source_entry
 )
 {
-    if (table == NULL ||
-        service_name == NULL ||
-        service_name[0] == '\0' ||
-        record == NULL) {
+    if (table == NULL || source_entry == NULL ||
+        source_entry->service_name == NULL ||
+        source_entry->service_name[0] == '\0') {
         return LOG_STATS_INVALID_ARGUMENT;
     }
 
-    /* Reject invalid severity values, including negative values. */
-    unsigned int level = (unsigned int)record->level;
-
-    if (level >= (unsigned int)LOG_LEVEL_COUNT) {
-        return LOG_STATS_INVALID_LEVEL;
-    }
-
-    /* Validate the table representation. */
     if (table->count > table->capacity) {
         return LOG_STATS_INVALID_ARGUMENT;
     }
 
     if (table->capacity == 0U) {
-
         if (table->entries != NULL || table->count != 0U) {
             return LOG_STATS_INVALID_ARGUMENT;
         }
-
     } else if (table->entries == NULL) {
-
         return LOG_STATS_INVALID_ARGUMENT;
     }
 
-    size_t hash = 0U;
-
-    log_stats_status_t status =
-        log_service_hash(service_name, &hash);
-
+    size_t calculated_hash = 0U;
+    log_stats_status_t status = log_service_hash(
+        source_entry->service_name,
+        &calculated_hash
+    );
     if (status != LOG_STATS_OK) {
         return status;
     }
+    if (calculated_hash != source_entry->hash_value) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
 
-    /*
-     * First search for an existing service.
-     *
-     * Remember the first empty slot in case a new entry is needed.
-     */
     size_t empty_index = SIZE_MAX;
 
     if (table->capacity > 0U) {
+        size_t index = calculated_hash % table->capacity;
 
-        size_t index = hash % table->capacity;
-
-        for (size_t probe = 0;
-             probe < table->capacity;
-             probe++) {
-
-            log_service_stats_t *entry =
-                &table->entries[index];
+        for (size_t probe = 0; probe < table->capacity; probe++) {
+            log_service_stats_t *entry = &table->entries[index];
 
             if (entry->service_name == NULL) {
                 empty_index = index;
                 break;
             }
 
-            if (entry->hash_value == hash &&
-                strcmp(entry->service_name, service_name) == 0) {
-
-                /* Check both counters before modifying either one. */
-                if (entry->records_processed == SIZE_MAX ||
-                    entry->severity_counts[level] == SIZE_MAX) {
+            if (entry->hash_value == calculated_hash &&
+                strcmp(entry->service_name, source_entry->service_name) == 0) {
+                if (source_entry->records_processed >
+                    SIZE_MAX - entry->records_processed) {
                     return LOG_STATS_OVERFLOW;
                 }
 
-                entry->records_processed++;
-                entry->severity_counts[level]++;
+                for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
+                    if (source_entry->severity_counts[level] >
+                        SIZE_MAX - entry->severity_counts[level]) {
+                        return LOG_STATS_OVERFLOW;
+                    }
+                }
 
+                entry->records_processed += source_entry->records_processed;
+                for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
+                    entry->severity_counts[level] +=
+                        source_entry->severity_counts[level];
+                }
                 return LOG_STATS_OK;
             }
 
             index++;
-
             if (index == table->capacity) {
                 index = 0U;
             }
         }
     }
 
-    /* A new entry would overflow the occupied-slot counter. */
     if (table->count == SIZE_MAX) {
         return LOG_STATS_OVERFLOW;
     }
 
-    /*
-     * Determine whether a new entries array is required.
-     *
-     * Resize when:
-     *   - the table has not yet been allocated;
-     *   - the load-factor threshold has been reached; or
-     *   - no empty slot could be found.
-     */
     int needs_resize = 0;
-
     size_t new_capacity = table->capacity;
 
     if (table->capacity == 0U) {
-
         needs_resize = 1;
         new_capacity = LOG_SERVICE_TABLE_INITIAL_CAPACITY;
-
-    } else {
-
-        size_t maximum_occupancy =
-            log_service_table_max_occupancy(table->capacity);
-
-        if (table->count >= maximum_occupancy ||
-            empty_index == SIZE_MAX) {
-
-            needs_resize = 1;
-
-            if (table->capacity > SIZE_MAX / 2U) {
-                return LOG_STATS_OVERFLOW;
-            }
-
-            new_capacity = table->capacity * 2U;
+    } else if (table->count >=
+                   log_service_table_max_occupancy(table->capacity) ||
+               empty_index == SIZE_MAX) {
+        needs_resize = 1;
+        if (table->capacity > SIZE_MAX / 2U) {
+            return LOG_STATS_OVERFLOW;
         }
+        new_capacity = table->capacity * 2U;
     }
 
-    /* Check allocation size before calling calloc(). */
     if (new_capacity > SIZE_MAX / sizeof(log_service_stats_t)) {
         return LOG_STATS_OVERFLOW;
     }
 
-    /*
-     * Allocate the service name before modifying the table.
-     */
-    char *name_copy = log_service_name_copy(service_name);
-
+    char *name_copy = log_service_name_copy(source_entry->service_name);
     if (name_copy == NULL) {
         return LOG_STATS_NO_MEMORY;
     }
 
-    log_service_stats_t new_entry = {0};
-
+    log_service_stats_t new_entry = *source_entry;
     new_entry.service_name = name_copy;
-    new_entry.hash_value = hash;
-    new_entry.records_processed = 1U;
-    new_entry.severity_counts[level] = 1U;
 
-    /*
-     * Fast path:
-     * The existing array has sufficient capacity.
-     */
     if (!needs_resize) {
-
         table->entries[empty_index] = new_entry;
         table->count++;
-
         return LOG_STATS_OK;
     }
 
-    /*
-     * Slow path:
-     * Allocate a replacement array.
-     */
     log_service_stats_t *new_entries =
         calloc(new_capacity, sizeof(log_service_stats_t));
-
     if (new_entries == NULL) {
-
         free(name_copy);
-
         return LOG_STATS_NO_MEMORY;
     }
 
-    /*
-     * Rehash existing entries.
-     *
-     * The service-name allocations are not copied.
-     * Their pointers are transferred into the new array.
-     */
     size_t moved_entries = 0U;
-
     if (table->entries != NULL) {
-
         for (size_t i = 0; i < table->capacity; i++) {
-
-            const log_service_stats_t *old_entry =
-                &table->entries[i];
-
+            const log_service_stats_t *old_entry = &table->entries[i];
             if (old_entry->service_name == NULL) {
                 continue;
             }
-
             if (!log_service_table_place_entry(
-                    new_entries,
-                    new_capacity,
-                    old_entry)) {
-
+                    new_entries, new_capacity, old_entry)) {
                 free(new_entries);
                 free(name_copy);
-
                 return LOG_STATS_INVALID_ARGUMENT;
             }
-
             moved_entries++;
         }
     }
 
-    /*
-     * Detect an inconsistent occupied-slot count.
-     *
-     * The original table remains untouched at this point.
-     */
     if (moved_entries != table->count) {
-
         free(new_entries);
         free(name_copy);
-
         return LOG_STATS_INVALID_ARGUMENT;
     }
 
-    /* Place the new service into the replacement array. */
     if (!log_service_table_place_entry(
-            new_entries,
-            new_capacity,
-            &new_entry)) {
-
+            new_entries, new_capacity, &new_entry)) {
         free(new_entries);
         free(name_copy);
-
         return LOG_STATS_OVERFLOW;
     }
 
-    /*
-     * Commit the replacement.
-     *
-     * Existing service-name pointers now belong to new_entries.
-     * Only the old entries array itself is freed.
-     */
     log_service_stats_t *old_entries = table->entries;
-
     table->entries = new_entries;
     table->capacity = new_capacity;
     table->count++;
-
     free(old_entries);
+
+    return LOG_STATS_OK;
+}
+
+
+/* Record one log record against a service. */
+log_stats_status_t log_service_table_record(
+    log_service_table_t *table,
+    const char *service_name,
+    const log_record_t *record
+)
+{
+    if (table == NULL || service_name == NULL ||
+        service_name[0] == '\0' || record == NULL) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    unsigned int level = (unsigned int)record->level;
+    if (level >= (unsigned int)LOG_LEVEL_COUNT) {
+        return LOG_STATS_INVALID_LEVEL;
+    }
+
+    size_t hash = 0U;
+    log_stats_status_t status = log_service_hash(service_name, &hash);
+    if (status != LOG_STATS_OK) {
+        return status;
+    }
+
+    log_service_stats_t delta = {0};
+    delta.service_name = (char *)service_name;
+    delta.hash_value = hash;
+    delta.records_processed = 1U;
+    delta.severity_counts[level] = 1U;
+
+    return log_service_table_add_entry(table, &delta);
+}
+
+
+/*
+ * Merge all worker-owned service tables into aggregate_out.
+ *
+ * On allocation or overflow failure, previously merged entries remain valid
+ * in aggregate_out. The caller retains ownership and must destroy it.
+ */
+log_stats_status_t log_service_table_aggregate(
+    const log_worker_stats_t *worker_stats,
+    size_t worker_count,
+    log_service_table_t *aggregate_out
+)
+{
+    if (aggregate_out == NULL ||
+        (worker_count > 0U && worker_stats == NULL)) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    if (aggregate_out->count > aggregate_out->capacity ||
+        (aggregate_out->capacity == 0U &&
+         (aggregate_out->entries != NULL || aggregate_out->count != 0U)) ||
+        (aggregate_out->capacity > 0U && aggregate_out->entries == NULL)) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    for (size_t worker = 0; worker < worker_count; worker++) {
+        const log_service_table_t *source =
+            &worker_stats[worker].service_stats;
+
+        if (source == aggregate_out ||
+            source->count > source->capacity ||
+            (source->capacity == 0U &&
+             (source->entries != NULL || source->count != 0U)) ||
+            (source->capacity > 0U && source->entries == NULL)) {
+            return LOG_STATS_INVALID_ARGUMENT;
+        }
+
+        size_t observed_count = 0U;
+        for (size_t slot = 0; slot < source->capacity; slot++) {
+            const log_service_stats_t *entry = &source->entries[slot];
+            if (entry->service_name == NULL) {
+                continue;
+            }
+            observed_count++;
+            log_stats_status_t status =
+                log_service_table_add_entry(aggregate_out, entry);
+            if (status != LOG_STATS_OK) {
+                return status;
+            }
+        }
+
+        if (observed_count != source->count) {
+            return LOG_STATS_INVALID_ARGUMENT;
+        }
+    }
 
     return LOG_STATS_OK;
 }

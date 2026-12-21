@@ -104,6 +104,9 @@ assert_contains "$TMP_DIR/stdout" "Lines read: 3"
 assert_contains "$TMP_DIR/stdout" "Records accepted: 2"
 assert_contains "$TMP_DIR/stdout" "Records processed: 2"
 assert_contains "$TMP_DIR/stdout" "Invalid records: 1"
+assert_contains "$TMP_DIR/stdout" "Distinct services: 2"
+assert_contains "$TMP_DIR/stdout" "Service: auth | records=1"
+assert_contains "$TMP_DIR/stdout" "Service: database | records=1"
 
 # Short options and explicit sequential mode.
 run_expect_status 0 -i "$INPUT_FILE" -m sequential
@@ -125,6 +128,9 @@ assert_contains "$TMP_DIR/stdout" "Records processed: 2"
 assert_contains "$TMP_DIR/stdout" "Invalid records: 1"
 assert_contains "$TMP_DIR/stdout" "Workers: 2"
 assert_contains "$TMP_DIR/stdout" "Queue capacity: 1"
+assert_contains "$TMP_DIR/stdout" "Distinct services: 2"
+assert_contains "$TMP_DIR/stdout" "Service: auth | records=1"
+assert_contains "$TMP_DIR/stdout" "Service: database | records=1"
 
 # Parallel mode defaults are applied when worker options are omitted.
 run_expect_status 0 --input "$INPUT_FILE" --mode parallel

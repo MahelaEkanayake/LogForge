@@ -1135,6 +1135,96 @@ static void test_resize_table_allocation_failure(void)
 }
 
 
+
+
+static void test_worker_record_allocation_failure_preserves_all_counters(void)
+{
+    log_worker_stats_t worker = {0};
+    log_record_t record = make_test_record(LOG_ERROR);
+
+    reset_allocation_failures();
+    fail_on_wrapped_malloc_call = 1U;
+
+    log_stats_status_t status = log_worker_stats_record(&worker, &record);
+
+    size_t malloc_calls = wrapped_malloc_calls;
+    reset_allocation_failures();
+
+    assert(status == LOG_STATS_NO_MEMORY);
+    assert(malloc_calls == 1U);
+    assert(worker.records_processed == 0U);
+    for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
+        assert(worker.severity_counts[level] == 0U);
+    }
+    assert(worker.service_stats.entries == NULL);
+    assert(worker.service_stats.capacity == 0U);
+    assert(worker.service_stats.count == 0U);
+
+    log_service_table_destroy(&worker.service_stats);
+
+    printf("[PASS] Worker severity counters remain unchanged when service allocation fails\n");
+}
+
+
+static void test_service_aggregation_preserves_partial_table_on_allocation_failure(void)
+{
+    log_worker_stats_t worker = {0};
+    log_record_t record = make_test_record(LOG_INFO);
+
+    assert(log_worker_stats_record(&worker, &record) == LOG_STATS_OK);
+    record.service = "database";
+    record.level = LOG_ERROR;
+    assert(log_worker_stats_record(&worker, &record) == LOG_STATS_OK);
+
+    const char *first_source_name = NULL;
+    const char *second_source_name = NULL;
+
+    for (size_t slot = 0; slot < worker.service_stats.capacity; slot++) {
+        const log_service_stats_t *entry = &worker.service_stats.entries[slot];
+        if (entry->service_name == NULL) {
+            continue;
+        }
+        if (first_source_name == NULL) {
+            first_source_name = entry->service_name;
+        } else {
+            second_source_name = entry->service_name;
+        }
+    }
+
+    assert(first_source_name != NULL);
+    assert(second_source_name != NULL);
+
+    log_service_table_t aggregate = {0};
+    reset_allocation_failures();
+    fail_on_wrapped_malloc_call = 2U;
+
+    log_stats_status_t status =
+        log_service_table_aggregate(&worker, 1U, &aggregate);
+
+    size_t malloc_calls = wrapped_malloc_calls;
+    reset_allocation_failures();
+
+    assert(status == LOG_STATS_NO_MEMORY);
+    assert(malloc_calls == 2U);
+    assert(aggregate.count == 1U);
+
+    const log_service_stats_t *found = NULL;
+    assert(log_service_table_find(
+        &aggregate, first_source_name, &found
+    ) == LOG_STATS_OK);
+    assert(found->records_processed == 1U);
+
+    assert(log_service_table_find(
+        &aggregate, second_source_name, &found
+    ) == LOG_STATS_NOT_FOUND);
+
+    log_service_table_destroy(&worker.service_stats);
+    log_service_table_destroy(&aggregate);
+
+    printf("[PASS] Service aggregation preserves a valid partial result on allocation failure\n");
+}
+
+
 /* ============================================================
  * TEST RUNNER
  * ============================================================ */
@@ -1180,6 +1270,8 @@ int main(void)
     test_initial_table_allocation_failure();
     test_resize_service_name_allocation_failure();
     test_resize_table_allocation_failure();
+    test_worker_record_allocation_failure_preserves_all_counters();
+    test_service_aggregation_preserves_partial_table_on_allocation_failure();
 
     printf("\nAll service table tests passed.\n");
 

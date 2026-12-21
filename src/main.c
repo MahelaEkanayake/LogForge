@@ -282,6 +282,26 @@ static void print_summary(
     printf("Records accepted: %zu\n", result->records_accepted);
     printf("Records processed: %zu\n", result->records_processed);
     printf("Invalid records: %zu\n", result->invalid_records);
+    printf("Distinct services: %zu\n", result->service_stats.count);
+
+    for (size_t slot = 0; slot < result->service_stats.capacity; slot++) {
+        const log_service_stats_t *service =
+            &result->service_stats.entries[slot];
+
+        if (service->service_name == NULL) {
+            continue;
+        }
+
+        printf(
+            "Service: %s | records=%zu | DEBUG=%zu INFO=%zu WARNING=%zu ERROR=%zu\n",
+            service->service_name,
+            service->records_processed,
+            service->severity_counts[LOG_DEBUG],
+            service->severity_counts[LOG_INFO],
+            service->severity_counts[LOG_WARNING],
+            service->severity_counts[LOG_ERROR]
+        );
+    }
 
     if (options->mode == PROCESSING_MODE_PARALLEL) {
         printf("Workers: %zu\n", options->worker_count);
@@ -334,6 +354,7 @@ int main(int argc, char *argv[])
 
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fprintf(stderr, "LogForge: failed to write processed records to standard output.\n");
+        log_processor_result_destroy(&result);
         return EXIT_FAILURE;
     }
 
@@ -352,6 +373,7 @@ int main(int argc, char *argv[])
             result.records_processed,
             result.invalid_records
         );
+        log_processor_result_destroy(&result);
         return EXIT_FAILURE;
     }
 
@@ -359,8 +381,10 @@ int main(int argc, char *argv[])
 
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fprintf(stderr, "LogForge: failed to write the processing summary.\n");
+        log_processor_result_destroy(&result);
         return EXIT_FAILURE;
     }
 
+    log_processor_result_destroy(&result);
     return EXIT_SUCCESS;
 }

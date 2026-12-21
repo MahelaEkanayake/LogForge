@@ -4,9 +4,9 @@
 
 The log processor connects the M2 file reader to either a sequential callback
 path or the M4 worker pool. It owns the reader and coordinates task ownership,
-processing results, worker-pool shutdown, and per-worker severity aggregation.
-The M5.5 CLI supplies command-line configuration; displaying aggregate severity
-counts remains a later M6 stage.
+processing results, worker-pool shutdown, and per-worker severity and service
+statistics. The result owns an aggregated per-service table and the caller
+releases it with `log_processor_result_destroy()`.
 
 ## 2. Processing architecture
 
@@ -39,8 +39,10 @@ counts remains a later M6 stage.
                                    pool shutdown and joining
                                               |
                                       statistics merge
-                                              |
-                                   aggregate severity totals
+                                      /               \
+                              severity totals    service tables
+                                      \               /
+                                       result-owned summary
 ```
 
 The calling thread reads the file in both modes. Sequential mode invokes the
@@ -56,8 +58,11 @@ The public interface is declared in `include/log_processor.h`.
 - `log_processor_run_parallel()` reads on the caller thread and submits tasks
   to a worker pool configured by `worker_count` and `queue_capacity`.
 - `log_processor_result_t` reports lines read, records accepted, records
-  processed, invalid records, and `aggregate_stats`, which contains total
-  processed records and per-severity counts.
+  processed, invalid records, `aggregate_stats` (total and per-severity
+  counters), and `service_stats` (the merged per-service table).
+- `log_processor_result_destroy()` releases the result-owned service table and
+  resets the result. A result must be zero-initialized before first use and
+  destroyed before reuse or leaving scope.
 
 The callback receives a borrowed, read-only `log_record_t` pointer. It is valid
 only for the duration of the callback. A callback must not retain that pointer.
@@ -95,15 +100,19 @@ graceful shutdown when possible.
 | `invalid_records` | Number of malformed records skipped by the reader. |
 | `aggregate_stats.records_processed` | Number of callbacks successfully recorded by the statistics module. On a successful run, this equals `records_processed`. |
 | `aggregate_stats.severity_counts[level]` | Number of processed records at each valid severity. Malformed records are excluded. |
+| `service_stats.count` | Number of distinct service names represented in the result. |
+| `service_stats.entries[slot]` | Per-service record total and severity distribution. Empty slots have a NULL service name. |
 
 The result structure is zero-initialized before processing. On fatal errors,
-partial results remain available. In parallel mode, the completion counter is atomic because callbacks run
-on multiple workers. It is read after pool shutdown and destruction have
-established that all workers have terminated. The per-worker statistics are
-not shared: worker `i` updates only `worker_stats[i]`, using the stable worker
-ID supplied by the worker pool. The statistics array is read only after all
-workers have terminated, when `log_stats_aggregate()` merges the slots into
-`aggregate_stats`.
+partial severity and service results remain available. The caller must destroy
+the result with `log_processor_result_destroy()` even when processing returns an
+error, because partial service statistics may own allocations. In parallel
+mode, the completion counter is atomic because callbacks run on multiple
+workers. It is read after pool shutdown and destruction have established that
+all workers have terminated. Worker `i` updates only `worker_stats[i]`,
+including its own service table. After joining, the processor merges severity
+counters and merges service entries into the result-owned table, then destroys
+every worker-local table.
 
 ## 6. Error handling and shutdown
 
@@ -130,24 +139,27 @@ sole lifecycle caller for its internally created pool.
 ## 7. Statistics collection and error handling
 
 Sequential mode owns one zero-initialized `log_worker_stats_t` on its stack and
-records a parsed record after its application callback returns. Parallel mode
-allocates one statistics slot per worker with `calloc()`. The worker callback
-updates only the slot indexed by its stable worker ID; no shared statistics
-mutex is used on the record-processing path. A defensive worker-ID check
-prevents an out-of-range write. Statistics update failures are captured in an
-atomic status field and reported as `LOG_PROCESSOR_STATS_ERROR` after workers
-have terminated.
+records severity and service totals after its application callback returns.
+Parallel mode allocates one statistics slot per worker with `calloc()`. The
+worker callback updates only the slot indexed by its stable worker ID; no
+shared statistics mutex is used on the record-processing path. A defensive
+worker-ID check prevents an out-of-range write. `log_worker_stats_record()`
+checks severity-counter overflow before attempting the failure-atomic service
+table update, then commits severity counters only after service recording
+succeeds. Statistics update failures are captured in an atomic status field.
+`LOG_STATS_NO_MEMORY` maps to `LOG_PROCESSOR_NO_MEMORY`; other statistics
+invariant or overflow errors map to `LOG_PROCESSOR_STATS_ERROR`.
 
 The processor aggregates partial statistics after shutdown even when the
-producer encounters an input, allocation, or submission error. The original
-producer-side processing error retains precedence over a later statistics or
-worker-shutdown error. If statistics collection or aggregation fails without
-an earlier producer error, the processor returns
-`LOG_PROCESSOR_STATS_ERROR`.
+producer encounters an input, allocation, or submission error. Service-table
+aggregation merges equal service names across workers and retains a valid
+partial result if an allocation or overflow error interrupts the merge. The
+original producer-side processing error retains precedence over later
+statistics or worker-shutdown errors.
 
 ## 8. Scope boundaries
 
-M6.2 implements per-worker severity counting and aggregation in sequential and
-parallel processing. The M5.5 CLI still displays processor totals only;
-severity-summary presentation is deferred to M6.5. Per-service counters,
-top-service analysis, JSON output, and benchmarking remain future work.
+M6.2 implements per-worker severity counting and aggregation. M6.3 adds
+per-worker service tables, post-shutdown service aggregation, result ownership,
+and CLI presentation of distinct services and service-level severity totals.
+Top-service ranking, JSON output, and benchmarking remain future work.

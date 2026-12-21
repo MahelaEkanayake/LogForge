@@ -53,7 +53,16 @@ typedef struct {
     size_t records_processed;
     size_t invalid_records;
     log_aggregate_stats_t aggregate_stats;
+    log_service_table_t service_stats;
 } log_processor_result_t;
+
+/*
+ * Release service-statistics memory owned by a processing result and reset
+ * the complete result to zero. Safe for NULL and zero-initialized results.
+ *
+ * A result must be destroyed before it is reused or allowed to leave scope.
+ */
+void log_processor_result_destroy(log_processor_result_t *result);
 
 
 /*
@@ -65,8 +74,10 @@ typedef struct {
  * Malformed records are skipped.
  * Fatal reader and allocation errors stop processing.
  *
- * result_out is initialized before processing.
- * Partial results, including severity statistics, remain available after a failure.
+ * result_out must be zero-initialized and must not own a previous live result.
+ * Destroy a previous result with log_processor_result_destroy() before reuse.
+ * The processor initializes result_out before processing. Partial results,
+ * including severity and service statistics, remain available after failure.
  */
 log_processor_status_t log_processor_run_sequential(
     const char *path,
@@ -110,12 +121,16 @@ log_processor_status_t log_processor_run_sequential(
  * the implementation terminates the process rather than return while a worker
  * might still reference the callback context.
  *
- * The result structure is initialized before processing.
- * Partial results remain available if processing fails.
+ * result_out must be zero-initialized and must not own a previous live result.
+ * Destroy a previous result with log_processor_result_destroy() before reuse.
+ * The result structure is initialized before processing. Partial results,
+ * including severity and service statistics, remain available on failure.
  *
  * records_accepted counts successful queue submissions.
  * records_processed counts completed callbacks. aggregate_stats contains
  * per-severity totals for callbacks that were successfully recorded.
+ * service_stats owns the merged per-service statistics and must be destroyed
+ * by the caller with log_processor_result_destroy().
  */
 log_processor_status_t log_processor_run_parallel(
     const char *path,

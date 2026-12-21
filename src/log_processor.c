@@ -70,8 +70,40 @@ static log_processor_status_t map_worker_pool_status(
 /* Statistics errors are distinct from reader and worker-pool failures. */
 static log_processor_status_t map_stats_status(log_stats_status_t status)
 {
-    return status == LOG_STATS_OK ?
-        LOG_PROCESSOR_OK : LOG_PROCESSOR_STATS_ERROR;
+    switch (status) {
+        case LOG_STATS_OK:
+            return LOG_PROCESSOR_OK;
+        case LOG_STATS_NO_MEMORY:
+            return LOG_PROCESSOR_NO_MEMORY;
+        default:
+            return LOG_PROCESSOR_STATS_ERROR;
+    }
+}
+
+
+void log_processor_result_destroy(log_processor_result_t *result)
+{
+    if (result == NULL) {
+        return;
+    }
+
+    log_service_table_destroy(&result->service_stats);
+    *result = (log_processor_result_t){0};
+}
+
+
+static void destroy_worker_service_tables(
+    log_worker_stats_t *worker_stats,
+    size_t worker_count
+)
+{
+    if (worker_stats == NULL) {
+        return;
+    }
+
+    for (size_t worker = 0; worker < worker_count; worker++) {
+        log_service_table_destroy(&worker_stats[worker].service_stats);
+    }
 }
 
 
@@ -173,7 +205,7 @@ log_processor_status_t log_processor_run_sequential(
                 result_out->records_processed++;
 
                 log_stats_status_t stats_status =
-                    log_stats_record(&worker_stats, &task->record);
+                    log_worker_stats_record(&worker_stats, &task->record);
 
                 destroy_log_task(task);
                 task = NULL;
@@ -216,6 +248,10 @@ sequential_finished:
         1,
         &result_out->aggregate_stats
     );
+
+    /* Transfer the worker-owned table into the caller-owned result. */
+    result_out->service_stats = worker_stats.service_stats;
+    worker_stats.service_stats = (log_service_table_t){0};
 
     if (aggregate_status != LOG_STATS_OK &&
         processing_status == LOG_PROCESSOR_OK) {
@@ -261,7 +297,7 @@ static void process_task_on_worker(
     if (worker_id >= processor_context->worker_count) {
         stats_status = LOG_STATS_INVALID_ARGUMENT;
     } else {
-        stats_status = log_stats_record(
+        stats_status = log_worker_stats_record(
             &processor_context->worker_stats[worker_id],
             &task->record
         );
@@ -385,6 +421,10 @@ log_processor_status_t log_processor_run_parallel(
         worker_pool_status_t cleanup_status =
             shutdown_and_destroy_pool(&pool);
 
+        destroy_worker_service_tables(
+            processor_context.worker_stats,
+            worker_count
+        );
         free(processor_context.worker_stats);
         processor_context.worker_stats = NULL;
 
@@ -522,6 +562,17 @@ processing_finished:
         &result_out->aggregate_stats
     );
 
+    log_stats_status_t service_aggregate_status =
+        log_service_table_aggregate(
+            processor_context.worker_stats,
+            worker_count,
+            &result_out->service_stats
+        );
+
+    destroy_worker_service_tables(
+        processor_context.worker_stats,
+        worker_count
+    );
     free(processor_context.worker_stats);
     processor_context.worker_stats = NULL;
 
@@ -534,9 +585,16 @@ processing_finished:
         return processing_status;
     }
 
-    if (worker_stats_status != LOG_STATS_OK ||
-        aggregate_status != LOG_STATS_OK) {
-        return LOG_PROCESSOR_STATS_ERROR;
+    if (worker_stats_status != LOG_STATS_OK) {
+        return map_stats_status((log_stats_status_t)worker_stats_status);
+    }
+
+    if (aggregate_status != LOG_STATS_OK) {
+        return map_stats_status(aggregate_status);
+    }
+
+    if (service_aggregate_status != LOG_STATS_OK) {
+        return map_stats_status(service_aggregate_status);
     }
 
     if (shutdown_status != WORKER_POOL_OK) {

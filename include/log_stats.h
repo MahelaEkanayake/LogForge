@@ -67,13 +67,16 @@ typedef struct {
 /*
  * Statistics owned by one worker.
  *
- * During parallel processing, only the corresponding worker may modify
- * this structure. It may be read by the aggregator after all workers
- * have terminated.
+ * Includes severity totals and a service table owned exclusively by this
+ * worker. During parallel processing, only the corresponding worker may
+ * modify this structure. It may be read by aggregators after all workers
+ * have terminated. Destroy service_stats before releasing the containing
+ * worker array.
  */
 typedef struct {
     size_t records_processed;
     size_t severity_counts[LOG_LEVEL_COUNT];
+    log_service_table_t service_stats;
 } log_worker_stats_t;
 
 /* Combined severity statistics from all workers. */
@@ -88,6 +91,17 @@ typedef struct {
  * The caller must provide exclusive access to worker_stats.
  */
 log_stats_status_t log_stats_record(
+    log_worker_stats_t *worker_stats,
+    const log_record_t *record
+);
+
+/*
+ * Record severity and service statistics as one logical operation.
+ *
+ * Severity counters are changed only if service-table recording succeeds.
+ * The caller must provide exclusive access to worker_stats.
+ */
+log_stats_status_t log_worker_stats_record(
     log_worker_stats_t *worker_stats,
     const log_record_t *record
 );
@@ -156,6 +170,20 @@ log_stats_status_t log_service_table_record(
     log_service_table_t *table,
     const char *service_name,
     const log_record_t *record
+);
+
+/*
+ * Merge service statistics from all workers into aggregate_out.
+ *
+ * aggregate_out must be a valid table (normally zero-initialized). Entries
+ * are merged in worker order. If an error occurs, the output remains a valid
+ * table containing all entries merged before the failure; callers must still
+ * destroy it. Source worker tables are not modified.
+ */
+log_stats_status_t log_service_table_aggregate(
+    const log_worker_stats_t *worker_stats,
+    size_t worker_count,
+    log_service_table_t *aggregate_out
 );
 
 /*

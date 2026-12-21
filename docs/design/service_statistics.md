@@ -3,14 +3,16 @@
 ## 1. Purpose
 
 Per-service statistics extend the M6.2 severity counters with a breakdown for
-each distinct service name in the input. The design must support a service
- count that is not known before processing starts, avoid a shared lock on the
- record-processing path, and make service-name ownership explicit.
+each distinct service name in the input. The design must support a service count that is not known before processing
+starts, avoid a shared lock on the record-processing path, and make service-name
+ownership explicit.
 
-This document defines the M6.3 service-statistics data model, invariants, and
-lifecycle. M6.3.1 defines the data model; M6.3.2 implements hashing and lookup;
-M6.3.3 implements recording, lazy allocation, growth, and destruction.
-Cross-worker aggregation and processor integration remain later stages.
+This document defines the M6.3 service-statistics data model, invariants,
+lifecycle, processor integration, and aggregation. M6.3.1 defines the data
+model; M6.3.2 implements hashing and lookup; M6.3.3 implements recording, lazy
+allocation, growth, destruction, and allocation-failure handling; M6.3.4
+integrates worker-owned tables into sequential and parallel processing and
+merges them into caller-owned results.
 
 ## 2. Data model
 
@@ -49,11 +51,9 @@ are private to `src/log_stats.c`.
 
 ### 2.3 Worker statistics integration
 
-M6.3.1 defines the service entry and table types separately. The existing
-`log_worker_stats_t` severity-only layout remains unchanged in this stage.
-The table will be attached to each worker's statistics context when
-per-service recording is integrated in M6.3.4. The current M6.2 processing
-path remains unchanged until that integration is complete.
+`log_worker_stats_t` embeds one `log_service_table_t`. Sequential processing
+owns one such structure on its stack; parallel processing allocates one per
+worker. Each worker is the sole writer to its own table.
 
 ## 3. Hash-table invariants
 
@@ -98,21 +98,41 @@ workers have terminated.
 
 ## 5. Concurrency model
 
-Each worker will eventually own a distinct service table. A worker may update
-only its own table. The processor reads and merges those tables only after the
-worker pool has shut down and joined all workers. This avoids shared locks on
-the record-processing path. Sequential processing uses one table owned by the
+Each parallel worker owns a distinct service table and may update only its
+own table. The processor reads and merges those tables only after the worker
+pool has shut down and joined all workers. This avoids shared locks on the
+record-processing path. Sequential processing uses one table owned by the
 calling thread.
 
-## 6. Planned implementation stages
+## 6. Implementation stages and status
 
-- M6.3.1: define service-entry and hash-table data structures and invariants.
-- M6.3.2: implement the hash function and lookup/probe logic.
+- M6.3.1: define service-entry and hash-table data structures and invariants. **Completed.**
+- M6.3.2: implement the hash function and lookup/probe logic. **Completed.**
 - M6.3.3: implement service recording, lazy allocation, growth, and
   destruction. Focused tests cover insertion, updates, severity accounting,
-  resizing, pointer ownership transfer, and destruction. Allocation-failure
-  injection remains a verification task for this lifecycle stage.
-- M6.3.4: attach one table to each worker's statistics and record services.
-- M6.3.5: merge worker tables into aggregate service statistics.
-- M6.3.6: add allocation, ownership, collision, resizing, and concurrency
-  regression tests.
+  resizing, pointer ownership transfer, destruction, and allocation failures. **Completed.**
+- M6.3.4: attach one table to each worker's statistics, record service totals,
+  merge worker tables after shutdown, and expose result-owned service statistics. **Completed.**
+- M6.3.5: add processor and CLI regression coverage for per-service results,
+  partial results, result destruction, aggregation failures, and
+  sequential/parallel equivalence. **Completed.**
+- M6.3.6: extend stress and performance validation for high-cardinality inputs.
+
+## 7. Processor integration and result ownership
+
+`log_worker_stats_record()` updates service and severity counters as one logical
+operation. It checks worker severity overflow before recording the service;
+`log_service_table_record()` is failure-atomic, so severity counters are
+committed only after the service update succeeds.
+
+Sequential processing transfers its stack-owned worker service table into
+`log_processor_result_t` after processing, including on partial-error returns.
+Parallel processing waits for all workers to terminate, merges their tables
+into `result.service_stats`, and then destroys every worker-local table. The
+merge proceeds worker-by-worker and retains a valid partial result if an
+allocation or overflow failure interrupts aggregation.
+
+The result owns its service table. Callers must zero-initialize results before
+first use, destroy any prior result before reuse, and call
+`log_processor_result_destroy()` after inspection, including when processing
+returns an error. The CLI follows this lifecycle on success and error paths.
