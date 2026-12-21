@@ -263,6 +263,8 @@ static const char *processor_status_message(log_processor_status_t status)
             return "log reader failed";
         case LOG_PROCESSOR_WORKER_POOL_ERROR:
             return "worker pool failed";
+        case LOG_PROCESSOR_STATS_ERROR:
+            return "statistics collection or aggregation failed";
         default:
             return "unknown processing error";
     }

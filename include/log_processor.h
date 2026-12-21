@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "log_record.h"
+#include "log_stats.h"
 
 
 /* Results returned by log-processing operations. */
@@ -14,7 +15,8 @@ typedef enum {
     LOG_PROCESSOR_NO_MEMORY,
     LOG_PROCESSOR_IO_ERROR,
     LOG_PROCESSOR_READER_ERROR,
-    LOG_PROCESSOR_WORKER_POOL_ERROR
+    LOG_PROCESSOR_WORKER_POOL_ERROR,
+    LOG_PROCESSOR_STATS_ERROR
 } log_processor_status_t;
 
 
@@ -50,6 +52,7 @@ typedef struct {
     size_t records_accepted;
     size_t records_processed;
     size_t invalid_records;
+    log_aggregate_stats_t aggregate_stats;
 } log_processor_result_t;
 
 
@@ -63,7 +66,7 @@ typedef struct {
  * Fatal reader and allocation errors stop processing.
  *
  * result_out is initialized before processing.
- * Partial results remain available after a failure.
+ * Partial results, including severity statistics, remain available after a failure.
  */
 log_processor_status_t log_processor_run_sequential(
     const char *path,
@@ -111,7 +114,8 @@ log_processor_status_t log_processor_run_sequential(
  * Partial results remain available if processing fails.
  *
  * records_accepted counts successful queue submissions.
- * records_processed counts completed callbacks.
+ * records_processed counts completed callbacks. aggregate_stats contains
+ * per-severity totals for callbacks that were successfully recorded.
  */
 log_processor_status_t log_processor_run_parallel(
     const char *path,

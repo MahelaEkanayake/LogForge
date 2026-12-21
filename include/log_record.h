@@ -5,7 +5,8 @@ typedef enum {
     LOG_DEBUG = 0,
     LOG_INFO,
     LOG_WARNING,
-    LOG_ERROR
+    LOG_ERROR,
+    LOG_LEVEL_COUNT
 } log_level_t;
 
 typedef struct {

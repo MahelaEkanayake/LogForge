@@ -4,8 +4,9 @@
 
 The M5.5 command-line interface connects the LogForge application entry point
 (`src/main.c`) to the sequential and parallel processing APIs. It provides a
-small, explicit interface for selecting an input file and processing mode
-without adding analytics aggregation to the processing engine.
+small, explicit interface for selecting an input file and processing mode. The
+processor now returns per-severity aggregates (M6.2), but displaying those
+analytics in the CLI is deferred to a later M6 stage.
 
 ## 2. Invocation
 
@@ -50,9 +51,9 @@ such as `--input=PATH` are not supported.
 
 The callback emits one `fprintf()` operation per complete record line. POSIX
 stdio stream locking prevents concurrent worker callbacks from interleaving
-individual calls to the same `stdout` stream. The CLI does not maintain shared
-mutable analytics state; per-worker severity and service aggregation belongs
-to M6.
+individual calls to the same `stdout` stream. The CLI does not maintain shared mutable analytics state. Per-worker severity
+aggregation is performed inside the processing engine; the CLI does not yet
+render the severity totals. Per-service aggregation belongs to a later M6 stage.
 
 ## 4. Exit status
 
@@ -69,5 +70,6 @@ Malformed input records are counted and skipped; processing can still return
 ## 5. Scope boundaries
 
 The CLI provides configuration, record display, and processor-result reporting.
-It does not implement severity histograms, per-service aggregation, top-error
-service ranking, JSON output, or benchmarking. Those remain later milestones.
+It does not yet display severity histograms, and it does not implement
+per-service aggregation, top-error service ranking, JSON output, or
+benchmarking. Those remain later milestones.

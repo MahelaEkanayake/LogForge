@@ -23,6 +23,7 @@ static size_t fail_on_wrapped_malloc_call;
 static size_t wrapped_calloc_calls;
 static size_t fail_on_wrapped_calloc_call;
 
+
 void *__real_malloc(size_t size);
 void *__wrap_malloc(size_t size)
 {
@@ -362,6 +363,7 @@ typedef struct {
 
     size_t callback_count;
     size_t incorrect_worker_ids;
+    size_t invalid_level_count;
     size_t worker_counts[WORKER_COUNT];
 
     size_t debug_count;
@@ -369,6 +371,24 @@ typedef struct {
     size_t warning_count;
     size_t error_count;
 } parallel_capture_context_t;
+
+
+static void assert_aggregate_severity_counts(
+    const log_aggregate_stats_t *stats,
+    size_t total,
+    size_t debug_count,
+    size_t info_count,
+    size_t warning_count,
+    size_t error_count
+)
+{
+    assert(stats != NULL);
+    assert(stats->records_processed == total);
+    assert(stats->severity_counts[LOG_DEBUG] == debug_count);
+    assert(stats->severity_counts[LOG_INFO] == info_count);
+    assert(stats->severity_counts[LOG_WARNING] == warning_count);
+    assert(stats->severity_counts[LOG_ERROR] == error_count);
+}
 
 
 /* Create a temporary file containing the supplied data. */
@@ -494,6 +514,10 @@ static void capture_parallel_record(
 
         case LOG_ERROR:
             capture->error_count++;
+            break;
+
+        default:
+            capture->invalid_level_count++;
             break;
     }
 
@@ -654,6 +678,9 @@ static void test_sequential_processing(void)
     assert(result.records_accepted == 3);
     assert(result.records_processed == 3);
     assert(result.invalid_records == 1);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 3, 0, 1, 1, 1
+    );
 
     assert(capture.callback_count == 3);
     assert(capture.incorrect_worker_ids == 0);
@@ -726,6 +753,9 @@ static void test_sequential_reader_io_error(void)
     assert(result.records_accepted == 1);
     assert(result.records_processed == 1);
     assert(result.invalid_records == 1);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 1, 0, 1, 0, 0
+    );
 
     assert(capture.callback_count == 1);
 
@@ -763,6 +793,9 @@ static void test_empty_file(void)
     assert(result.records_accepted == 0);
     assert(result.records_processed == 0);
     assert(result.invalid_records == 0);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 0, 0, 0, 0, 0
+    );
 
     assert(capture.callback_count == 0);
 
@@ -967,9 +1000,13 @@ static void test_parallel_processing(void)
     assert(result.records_accepted == 8);
     assert(result.records_processed == 8);
     assert(result.invalid_records == 1);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 8, 1, 3, 2, 2
+    );
 
     assert(capture.callback_count == 8);
     assert(capture.incorrect_worker_ids == 0);
+    assert(capture.invalid_level_count == 0);
 
     /* Every configured worker must execute at least one callback. */
     for (size_t i = 0; i < WORKER_COUNT; i++) {
@@ -1058,6 +1095,80 @@ static void test_parallel_shutdown_retries_join_failure(void)
 }
 
 
+static void test_sequential_parallel_statistics_equivalence(void)
+{
+    const char *contents =
+        "2026-12-20 10:00:00|DEBUG|engine|Debug event\n"
+        "2026-12-20 10:00:01|INFO|api|Information event\n"
+        "2026-12-20 10:00:02|WARNING|network|Warning event\n"
+        "2026-12-20 10:00:03|ERROR|database|Error event\n";
+
+    char path[] = "/tmp/logforge-processor-XXXXXX";
+    assert(create_temp_file(path, sizeof(path), contents, strlen(contents)) == 0);
+
+    capture_context_t sequential_capture = {0};
+    log_processor_result_t sequential_result = {0};
+
+    log_processor_status_t sequential_status = log_processor_run_sequential(
+        path,
+        capture_record,
+        &sequential_capture,
+        &sequential_result
+    );
+
+    assert(sequential_status == LOG_PROCESSOR_OK);
+    assert(sequential_result.records_processed == 4);
+    assert_aggregate_severity_counts(
+        &sequential_result.aggregate_stats, 4, 1, 1, 1, 1
+    );
+
+    parallel_capture_context_t parallel_capture = {0};
+    parallel_capture.expected_workers = WORKER_COUNT;
+    assert(pthread_mutex_init(&parallel_capture.mutex, NULL) == 0);
+    assert(pthread_cond_init(
+        &parallel_capture.first_wave_condition,
+        NULL
+    ) == 0);
+
+    log_processor_result_t parallel_result = {0};
+    log_processor_status_t parallel_status = log_processor_run_parallel(
+        path,
+        WORKER_COUNT,
+        WORKER_COUNT,
+        capture_parallel_record,
+        &parallel_capture,
+        &parallel_result
+    );
+
+    assert(parallel_status == LOG_PROCESSOR_OK);
+    assert(parallel_result.records_processed == 4);
+    assert_aggregate_severity_counts(
+        &parallel_result.aggregate_stats, 4, 1, 1, 1, 1
+    );
+
+    assert(parallel_result.aggregate_stats.records_processed ==
+           sequential_result.aggregate_stats.records_processed);
+
+    for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
+        assert(
+            parallel_result.aggregate_stats.severity_counts[level] ==
+            sequential_result.aggregate_stats.severity_counts[level]
+        );
+    }
+
+    assert(parallel_capture.callback_count == 4);
+    assert(parallel_capture.incorrect_worker_ids == 0);
+    assert(parallel_capture.invalid_level_count == 0);
+    assert(parallel_capture.max_active_initial_callbacks == WORKER_COUNT);
+
+    assert(pthread_cond_destroy(&parallel_capture.first_wave_condition) == 0);
+    assert(pthread_mutex_destroy(&parallel_capture.mutex) == 0);
+    assert(unlink(path) == 0);
+
+    puts("[PASS] Sequential and parallel severity statistics are identical");
+}
+
+
 static void test_parallel_reader_io_error(void)
 {
     const char *contents =
@@ -1100,6 +1211,9 @@ static void test_parallel_reader_io_error(void)
     assert(result.records_accepted == 1);
     assert(result.records_processed == 1);
     assert(result.invalid_records == 1);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 1, 0, 1, 0, 0
+    );
 
     /*
      * The accepted task must finish before the processor returns.
@@ -1303,6 +1417,9 @@ static void test_parallel_worker_error_propagation(void)
     assert(result.records_accepted == 2);
     assert(result.records_processed == 1);
     assert(result.invalid_records == 0);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 1, 0, 1, 0, 0
+    );
 
     assert(context.successful_pushes == 2);
     assert(context.callback_count == 1);
@@ -1395,6 +1512,9 @@ static void test_parallel_reader_error_precedes_worker_shutdown_error(void)
     assert(result.records_accepted == 1);
     assert(result.records_processed == 1);
     assert(result.invalid_records == 0);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 1, 0, 1, 0, 0
+    );
 
     assert(capture.callback_count == 1);
     assert(strcmp(capture.messages[0], "Accepted record") == 0);
@@ -1482,6 +1602,14 @@ static void test_sequential_task_allocation_failure(size_t fail_on_call)
     assert(result.records_accepted == (fail_on_call <= 2 ? 0U : 1U));
     assert(result.records_processed == (fail_on_call <= 2 ? 0U : 1U));
     assert(result.invalid_records == 0);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats,
+        fail_on_call <= 2 ? 0U : 1U,
+        0,
+        fail_on_call <= 2 ? 0U : 1U,
+        0,
+        0
+    );
     assert(capture.callback_count == (fail_on_call <= 2 ? 0U : 1U));
 
     assert(unlink(path) == 0);
@@ -1489,14 +1617,16 @@ static void test_sequential_task_allocation_failure(size_t fail_on_call)
 
 
 /*
- * The seven calloc sites are, in order:
+ * The eight calloc sites are, in order:
  * 1. reader object;
  * 2. worker-pool object;
  * 3-5. worker-pool thread/argument/join-state arrays;
- * 6-7. task-queue object and its task-pointer buffer.
+ * 6-7. task-queue object and its task-pointer buffer;
+ * 8. per-worker statistics array.
  *
  * Failing each one verifies processor status mapping and cleanup of every
- * partially initialized resource before worker threads are started.
+ * partially initialized resource. The statistics allocation is performed
+ * after worker-pool creation but before worker threads are started.
  */
 static void test_parallel_initialization_allocation_failure(
     size_t fail_on_call
@@ -1530,6 +1660,9 @@ static void test_parallel_initialization_allocation_failure(
     assert(result.records_accepted == 0);
     assert(result.records_processed == 0);
     assert(result.invalid_records == 0);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 0, 0, 0, 0, 0
+    );
     assert(capture.callback_count == 0);
 
     assert(unlink(path) == 0);
@@ -1568,6 +1701,9 @@ static void test_parallel_task_allocation_failure_drains_accepted_work(
     assert(result.records_accepted == 1);
     assert(result.records_processed == 1);
     assert(result.invalid_records == 0);
+    assert_aggregate_severity_counts(
+        &result.aggregate_stats, 1, 0, 1, 0, 0
+    );
     assert(capture.callback_count == 1);
     assert(strcmp(capture.messages[0], "First accepted record") == 0);
 
@@ -1650,6 +1786,7 @@ int main(void)
     test_invalid_arguments();
 
     test_parallel_processing();
+    test_sequential_parallel_statistics_equivalence();
     test_parallel_reader_io_error();
     test_parallel_submission_failure_ownership();
     test_parallel_worker_error_propagation();
@@ -1664,7 +1801,7 @@ int main(void)
     test_sequential_task_allocation_failure(3);
     test_sequential_task_allocation_failure(4);
 
-    for (size_t fail_call = 1; fail_call <= 7; ++fail_call) {
+    for (size_t fail_call = 1; fail_call <= 8; ++fail_call) {
         test_parallel_initialization_allocation_failure(fail_call);
     }
 

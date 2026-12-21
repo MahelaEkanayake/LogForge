@@ -18,7 +18,10 @@
 typedef struct {
     log_processor_callback_fn process_fn;
     void *user_context;
+    log_worker_stats_t *worker_stats;
+    size_t worker_count;
     atomic_size_t records_processed;
+    atomic_int statistics_status;
 } parallel_processor_context_t;
 
 
@@ -61,6 +64,14 @@ static log_processor_status_t map_worker_pool_status(
         default:
             return LOG_PROCESSOR_WORKER_POOL_ERROR;
     }
+}
+
+
+/* Statistics errors are distinct from reader and worker-pool failures. */
+static log_processor_status_t map_stats_status(log_stats_status_t status)
+{
+    return status == LOG_STATS_OK ?
+        LOG_PROCESSOR_OK : LOG_PROCESSOR_STATS_ERROR;
 }
 
 
@@ -131,6 +142,7 @@ log_processor_status_t log_processor_run_sequential(
         return LOG_PROCESSOR_INVALID_ARGUMENT;
     }
 
+    log_worker_stats_t worker_stats = {0};
     log_reader_t *reader = NULL;
 
     log_reader_status_t reader_status =
@@ -140,71 +152,78 @@ log_processor_status_t log_processor_run_sequential(
         return map_reader_open_status(reader_status);
     }
 
+    log_processor_status_t processing_status = LOG_PROCESSOR_OK;
+
     for (;;) {
         log_task_t *task = NULL;
 
         reader_status = log_reader_next(reader, &task);
-
-        result_out->lines_read =
-            log_reader_line_number(reader);
+        result_out->lines_read = log_reader_line_number(reader);
 
         switch (reader_status) {
-
-            case LOG_READER_OK:
-
+            case LOG_READER_OK: {
                 if (task == NULL) {
-                    log_reader_close(reader);
-                    return LOG_PROCESSOR_READER_ERROR;
+                    processing_status = LOG_PROCESSOR_READER_ERROR;
+                    goto sequential_finished;
                 }
 
                 result_out->records_accepted++;
 
-                process_fn(
-                    &task->record,
-                    0,
-                    context
-                );
-
+                process_fn(&task->record, 0, context);
                 result_out->records_processed++;
 
+                log_stats_status_t stats_status =
+                    log_stats_record(&worker_stats, &task->record);
+
                 destroy_log_task(task);
+                task = NULL;
+
+                if (stats_status != LOG_STATS_OK) {
+                    processing_status = map_stats_status(stats_status);
+                    goto sequential_finished;
+                }
 
                 break;
+            }
 
             case LOG_READER_INVALID_RECORD:
-
                 result_out->invalid_records++;
-
                 break;
 
             case LOG_READER_EOF:
-
-                log_reader_close(reader);
-
-                return LOG_PROCESSOR_OK;
+                goto sequential_finished;
 
             case LOG_READER_NO_MEMORY:
-
-                log_reader_close(reader);
-
-                return LOG_PROCESSOR_NO_MEMORY;
+                processing_status = LOG_PROCESSOR_NO_MEMORY;
+                goto sequential_finished;
 
             case LOG_READER_IO_ERROR:
-
-                log_reader_close(reader);
-
-                return LOG_PROCESSOR_IO_ERROR;
+                processing_status = LOG_PROCESSOR_IO_ERROR;
+                goto sequential_finished;
 
             default:
-
                 destroy_log_task(task);
-                log_reader_close(reader);
-
-                return LOG_PROCESSOR_READER_ERROR;
+                processing_status = LOG_PROCESSOR_READER_ERROR;
+                goto sequential_finished;
         }
     }
-}
 
+sequential_finished:
+    log_reader_close(reader);
+
+    log_stats_status_t aggregate_status = log_stats_aggregate(
+        &worker_stats,
+        1,
+        &result_out->aggregate_stats
+    );
+
+    if (aggregate_status != LOG_STATS_OK &&
+        processing_status == LOG_PROCESSOR_OK) {
+        processing_status = map_stats_status(aggregate_status);
+    }
+
+    return processing_status;
+}
 
 /*
  * Adapter between the worker-pool callback interface and the
@@ -226,17 +245,36 @@ static void process_task_on_worker(
         processor_context->user_context
     );
 
-    /*
-     * Count completion only after the application callback returns.
-     * Multiple workers can update this counter concurrently.
-     */
+    /* The application callback has returned, so this record is processed. */
     atomic_fetch_add_explicit(
         &processor_context->records_processed,
         1,
         memory_order_relaxed
     );
-}
 
+    /*
+     * Worker IDs are stable for the lifetime of the pool. Each worker writes
+     * only to its own statistics slot; no statistics mutex is needed here.
+     */
+    log_stats_status_t stats_status;
+
+    if (worker_id >= processor_context->worker_count) {
+        stats_status = LOG_STATS_INVALID_ARGUMENT;
+    } else {
+        stats_status = log_stats_record(
+            &processor_context->worker_stats[worker_id],
+            &task->record
+        );
+    }
+
+    if (stats_status != LOG_STATS_OK) {
+        atomic_store_explicit(
+            &processor_context->statistics_status,
+            (int)stats_status,
+            memory_order_relaxed
+        );
+    }
+}
 
 /*
  * Parallel processing using the M4 worker pool.
@@ -273,13 +311,13 @@ log_processor_status_t log_processor_run_parallel(
      */
     parallel_processor_context_t processor_context = {
         .process_fn = process_fn,
-        .user_context = context
+        .user_context = context,
+        .worker_stats = NULL,
+        .worker_count = worker_count
     };
 
-    atomic_init(
-        &processor_context.records_processed,
-        0
-    );
+    atomic_init(&processor_context.records_processed, 0);
+    atomic_init(&processor_context.statistics_status, LOG_STATS_OK);
 
     /*
      * Open the input file.
@@ -313,6 +351,29 @@ log_processor_status_t log_processor_run_parallel(
     }
 
     /*
+     * Allocate one independent statistics object per worker. This allocation
+     * occurs after worker_pool_create() so its failure cannot shift the
+     * existing worker-pool allocation fault-injection points.
+     */
+    processor_context.worker_stats = calloc(
+        worker_count,
+        sizeof(*processor_context.worker_stats)
+    );
+
+    if (processor_context.worker_stats == NULL) {
+        log_reader_close(reader);
+
+        worker_pool_status_t cleanup_status =
+            shutdown_and_destroy_pool(&pool);
+
+        if (cleanup_status != WORKER_POOL_OK) {
+            return LOG_PROCESSOR_WORKER_POOL_ERROR;
+        }
+
+        return LOG_PROCESSOR_NO_MEMORY;
+    }
+
+    /*
      * Start the worker threads.
      */
     pool_status = worker_pool_start(pool);
@@ -323,6 +384,9 @@ log_processor_status_t log_processor_run_parallel(
 
         worker_pool_status_t cleanup_status =
             shutdown_and_destroy_pool(&pool);
+
+        free(processor_context.worker_stats);
+        processor_context.worker_stats = NULL;
 
         if (cleanup_status != WORKER_POOL_OK) {
             return LOG_PROCESSOR_WORKER_POOL_ERROR;
@@ -447,11 +511,32 @@ processing_finished:
             memory_order_relaxed
         );
 
+    int worker_stats_status = atomic_load_explicit(
+        &processor_context.statistics_status,
+        memory_order_relaxed
+    );
+
+    log_stats_status_t aggregate_status = log_stats_aggregate(
+        processor_context.worker_stats,
+        worker_count,
+        &result_out->aggregate_stats
+    );
+
+    free(processor_context.worker_stats);
+    processor_context.worker_stats = NULL;
+
     /*
-     * Preserve the original processing error if one occurred.
+     * Preserve producer-side processing errors before later statistics or
+     * shutdown errors. This follows the existing processor error-priority
+     * contract and still returns all statistics accumulated before failure.
      */
     if (processing_status != LOG_PROCESSOR_OK) {
         return processing_status;
+    }
+
+    if (worker_stats_status != LOG_STATS_OK ||
+        aggregate_status != LOG_STATS_OK) {
+        return LOG_PROCESSOR_STATS_ERROR;
     }
 
     if (shutdown_status != WORKER_POOL_OK) {

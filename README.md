@@ -2,7 +2,7 @@
 
 **LogForge** is a C-based log analytics engine under development. It is being built as a practical systems-programming project covering C, Linux/POSIX APIs, memory ownership, file I/O, concurrency, testing, debugging, and performance engineering.
 
-> **Project status:** M1–M4 and the M5 processing engine are implemented and tested. M5.5 connects the engine to a command-line application with sequential and parallel modes. The complete test workflow includes normal, ASan/UBSan, and TSan coverage. Per-worker analytics and aggregation are planned for M6.
+> **Project status:** M1–M5.5 are implemented and tested. M6.1 provides checked worker-statistics primitives, and M6.2 integrates per-worker severity counting and post-shutdown aggregation into sequential and parallel processing. Service-level analytics and CLI presentation of statistics are subsequent M6 stages.
 
 ## Project goals
 
@@ -147,7 +147,11 @@ The callback borrows the task pointer and must not free or retain it after retur
 
 ### M5 — Sequential and parallel processing engine with CLI
 
-M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, and malformed records. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. M5.5 connects the processor to the application CLI. Per-worker analytics and aggregation remain future work.
+M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, malformed records, and aggregate severity totals. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. M5.5 connects the processor to the application CLI. M6.2 records statistics in worker-owned slots and aggregates them after all workers have terminated.
+
+### M6 — Per-worker statistics and aggregation (in progress)
+
+M6.1 provides a checked statistics API with `log_worker_stats_t`, `log_aggregate_stats_t`, `log_stats_record()`, and `log_stats_aggregate()`. M6.2 integrates that API into the processor. Sequential processing uses one stack-owned statistics object. Parallel processing allocates one zero-initialized statistics object per worker; each worker updates only its own slot using its stable worker ID. After graceful shutdown and worker joining, the processor aggregates the slots and returns the result in `log_processor_result_t.aggregate_stats`. No shared statistics mutex is taken on the record-processing path. The CLI's severity summary and service-level analytics are planned for later M6 stages.
 
 ## Build and test
 
@@ -171,6 +175,12 @@ Run only the CLI integration tests:
 
 ```bash
 make test-cli
+```
+
+Run only the statistics unit tests:
+
+```bash
+make test-stats
 ```
 
 Run all suites with AddressSanitizer, UndefinedBehaviorSanitizer, and leak detection:
@@ -197,6 +207,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 - [Bounded task queue design](docs/design/task_queue.md)
 - [Worker pool design](docs/design/worker_pool.md)
 - [Log processor design](docs/design/log_processor.md)
+- [Per-worker statistics design](docs/design/log_stats.md)
 - [Command-line interface design](docs/design/cli.md)
 - [M1 test plan](docs/testing/m1_test_plan.md)
 - [M2 test plan](docs/testing/m2_test_plan.md)
@@ -219,7 +230,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 | M3 | Bounded queue, mutex, condition variables, close and drain | Completed and tested |
 | M4 | Configurable POSIX worker thread pool and lifecycle | Completed and tested |
 | M5 | Sequential and parallel processing engine, ownership, error-path regression, and CLI | Completed and tested |
-| M6 | Per-worker statistics and aggregation | Planned |
+| M6 | Per-worker severity statistics and aggregation | In progress (M6.1–M6.2) |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
 | M8 | Benchmarking and performance analysis | Planned |
 | M9 | Release workflow and complete engineering documentation | Planned |
@@ -236,4 +247,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, and command-line application are implemented and tested. Per-worker statistics, aggregation, and benchmarking remain future work.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, command-line application, and per-worker severity aggregation are implemented and tested. Per-service statistics, service ranking, CLI analytics presentation, and benchmarking remain future work.

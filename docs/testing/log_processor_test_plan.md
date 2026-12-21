@@ -78,7 +78,7 @@ the join operation reports one one-shot failure and a later join succeeds.
   processed to verify partial-result accounting is preserved.
 - Fail each parallel initialization allocation in order: reader object,
   worker-pool object, worker thread array, worker argument array, worker join
-  state array, task-queue object, and task-queue buffer.
+  state array, task-queue object, task-queue buffer, and per-worker statistics array.
 - Verify each parallel initialization failure maps to
   `LOG_PROCESSOR_NO_MEMORY`, starts no callbacks, and leaves result counters
   zero. ASan leak detection checks cleanup of all allocations made before the
@@ -112,6 +112,26 @@ failure overlap. It does not claim that the processor can recover from a
 persistent failure to join or safely destroy a worker pool; that condition
 remains deliberately fail-fast.
 
+
+### 3.7 M6.2 per-worker severity statistics
+
+- Verify sequential processing records severity counts in its single worker
+  statistics object and returns the aggregate in
+  `log_processor_result_t.aggregate_stats`.
+- Verify parallel processing updates one statistics slot per stable worker ID
+  and aggregates the slots only after graceful shutdown and worker joining.
+- Use a four-record fixture with one record at each valid severity to verify
+  that sequential and four-worker parallel execution produce identical totals.
+- Verify malformed records are excluded from severity totals.
+- Verify partial severity totals remain available after sequential and parallel
+  reader errors, worker errors, and task-allocation failures.
+- Extend parallel initialization allocation fault injection to include failure
+  of the per-worker statistics array after the seven existing reader, pool,
+  worker-metadata, and queue allocation sites. Verify clean pool teardown before
+  worker startup and `LOG_PROCESSOR_NO_MEMORY` reporting.
+- Run the multiworker statistics path under ThreadSanitizer. Each worker writes
+  only its own slot; aggregation occurs after all workers are joined.
+
 ## 4. Commands
 
 Run from the repository root:
@@ -132,7 +152,7 @@ make test-tsan
 | Processor first-worker creation failure test | PASS |
 | Processor partial worker creation failure test | PASS |
 | Sequential and parallel processor allocation-failure injection | PASS |
-| Parallel startup cleanup for all seven `calloc()` failure points | PASS |
+| Parallel startup cleanup for all eight `calloc()` failure points | PASS |
 | Parallel accepted-task draining after task allocation failure | PASS |
 | Producer I/O error precedence over simultaneous worker shutdown error | PASS |
 | Full AddressSanitizer/UndefinedBehaviorSanitizer suite | PASS |
@@ -151,5 +171,5 @@ extracting the updated archive.
 - Thread-startup rollback is tested both at the worker-pool level by the M4
   advanced tests and at the processor level through `pthread_create()` failure
   injection in `tests/test_log_processor.c`.
-- Per-worker analytics, aggregation, benchmarking, and CLI integration are
-  outside this test plan.
+- Per-service analytics, error-prone service ranking, benchmark tooling, and CLI
+  presentation of aggregate severity totals remain later M6 stages.
