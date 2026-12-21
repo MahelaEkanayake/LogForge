@@ -506,6 +506,26 @@ static log_record_t make_test_record(log_level_t level)
     return record;
 }
 
+static void record_service_level(
+    log_service_table_t *table,
+    const char *service_name,
+    log_level_t level,
+    size_t count
+)
+{
+    log_record_t record = make_test_record(level);
+
+    for (size_t i = 0; i < count; i++) {
+        assert(
+            log_service_table_record(
+                table,
+                service_name,
+                &record
+            ) == LOG_STATS_OK
+        );
+    }
+}
+
 static void test_record_first_service(void)
 {
     log_service_table_t table = {0};
@@ -1224,6 +1244,397 @@ static void test_service_aggregation_preserves_partial_table_on_allocation_failu
     printf("[PASS] Service aggregation preserves a valid partial result on allocation failure\n");
 }
 
+/* ============================================================
+ * SERVICE ERROR RANKING TESTS
+ * ============================================================ */
+
+static void test_rank_services_by_error_count(void)
+{
+    log_service_table_t table = {0};
+
+    record_service_level(&table, "payment-api", LOG_ERROR, 5);
+    record_service_level(&table, "authentication", LOG_ERROR, 3);
+    record_service_level(&table, "notification", LOG_ERROR, 1);
+
+    /* This service has records but no errors. */
+    record_service_level(&table, "inventory", LOG_INFO, 4);
+
+    log_service_stats_t *original_entries = table.entries;
+    size_t original_capacity = table.capacity;
+    size_t original_count = table.count;
+
+    log_service_error_rank_t *ranked = NULL;
+    size_t ranked_count = 0U;
+
+    assert(
+        log_service_table_rank_errors(
+            &table,
+            10U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_OK
+    );
+
+    assert(ranked != NULL);
+    assert(ranked_count == 3U);
+
+    assert(strcmp(ranked[0].service->service_name, "payment-api") == 0);
+    assert(ranked[0].error_count == 5U);
+
+    assert(strcmp(ranked[1].service->service_name, "authentication") == 0);
+    assert(ranked[1].error_count == 3U);
+
+    assert(strcmp(ranked[2].service->service_name, "notification") == 0);
+    assert(ranked[2].error_count == 1U);
+
+    /* Services without errors must not appear. */
+    for (size_t i = 0; i < ranked_count; i++) {
+        assert(strcmp(ranked[i].service->service_name, "inventory") != 0);
+    }
+
+    /* Ranking must not modify the original table. */
+    assert(table.entries == original_entries);
+    assert(table.capacity == original_capacity);
+    assert(table.count == original_count);
+
+    const log_service_stats_t *inventory = NULL;
+
+    assert(
+        log_service_table_find(
+            &table,
+            "inventory",
+            &inventory
+        ) == LOG_STATS_OK
+    );
+
+    assert(inventory->records_processed == 4U);
+    assert(inventory->severity_counts[LOG_INFO] == 4U);
+    assert(inventory->severity_counts[LOG_ERROR] == 0U);
+
+    printf("[PASS] Services are ranked by descending error count\n");
+
+    free(ranked);
+    log_service_table_destroy(&table);
+}
+
+
+static void test_rank_ties_alphabetically(void)
+{
+    log_service_table_t table = {0};
+
+    record_service_level(&table, "zulu", LOG_ERROR, 2);
+    record_service_level(&table, "alpha", LOG_ERROR, 2);
+    record_service_level(&table, "bravo", LOG_ERROR, 2);
+    record_service_level(&table, "API", LOG_ERROR, 2);
+
+    log_service_error_rank_t *ranked = NULL;
+    size_t ranked_count = 0U;
+
+    assert(
+        log_service_table_rank_errors(
+            &table,
+            10U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_OK
+    );
+
+    assert(ranked_count == 4U);
+
+    /* strcmp() ordering is bytewise and case-sensitive. */
+    assert(strcmp(ranked[0].service->service_name, "API") == 0);
+    assert(strcmp(ranked[1].service->service_name, "alpha") == 0);
+    assert(strcmp(ranked[2].service->service_name, "bravo") == 0);
+    assert(strcmp(ranked[3].service->service_name, "zulu") == 0);
+
+    printf("[PASS] Equal error counts are ranked alphabetically\n");
+
+    free(ranked);
+    log_service_table_destroy(&table);
+}
+
+
+static void test_rank_respects_result_limit(void)
+{
+    log_service_table_t table = {0};
+
+    record_service_level(&table, "service-a", LOG_ERROR, 5);
+    record_service_level(&table, "service-b", LOG_ERROR, 4);
+    record_service_level(&table, "service-c", LOG_ERROR, 3);
+    record_service_level(&table, "service-d", LOG_ERROR, 2);
+
+    log_service_error_rank_t *ranked = NULL;
+    size_t ranked_count = 0U;
+
+    assert(
+        log_service_table_rank_errors(
+            &table,
+            2U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_OK
+    );
+
+    assert(ranked != NULL);
+    assert(ranked_count == 2U);
+
+    assert(strcmp(ranked[0].service->service_name, "service-a") == 0);
+    assert(ranked[0].error_count == 5U);
+
+    assert(strcmp(ranked[1].service->service_name, "service-b") == 0);
+    assert(ranked[1].error_count == 4U);
+
+    printf("[PASS] Ranking respects the requested result limit\n");
+
+    free(ranked);
+    log_service_table_destroy(&table);
+}
+
+
+static void test_rank_empty_and_zero_error_tables(void)
+{
+    log_service_table_t empty_table = {0};
+
+    log_service_error_rank_t sentinel = {0};
+    log_service_error_rank_t *ranked = &sentinel;
+    size_t ranked_count = 99U;
+
+    /* A zero-initialized empty table is valid. */
+    assert(
+        log_service_table_rank_errors(
+            &empty_table,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_OK
+    );
+
+    assert(ranked == NULL);
+    assert(ranked_count == 0U);
+
+    log_service_table_t table = {0};
+
+    record_service_level(&table, "api", LOG_INFO, 3);
+    record_service_level(&table, "database", LOG_WARNING, 2);
+
+    ranked = &sentinel;
+    ranked_count = 99U;
+
+    /* Non-empty table, but no ERROR records. */
+    assert(
+        log_service_table_rank_errors(
+            &table,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_OK
+    );
+
+    assert(ranked == NULL);
+    assert(ranked_count == 0U);
+
+    /* Zero result limit must also succeed. */
+    record_service_level(&table, "payment-api", LOG_ERROR, 3);
+
+    ranked = &sentinel;
+    ranked_count = 99U;
+
+    assert(
+        log_service_table_rank_errors(
+            &table,
+            0U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_OK
+    );
+
+    assert(ranked == NULL);
+    assert(ranked_count == 0U);
+
+    printf("[PASS] Empty tables, zero-error tables and zero limits\n");
+
+    log_service_table_destroy(&table);
+}
+
+
+static void test_rank_rejects_invalid_arguments(void)
+{
+    log_service_table_t table = {0};
+    record_service_level(&table, "api", LOG_ERROR, 2);
+
+    log_service_error_rank_t sentinel = {0};
+    log_service_error_rank_t *ranked = &sentinel;
+    size_t ranked_count = 77U;
+
+    assert(
+        log_service_table_rank_errors(
+            NULL,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    assert(ranked == &sentinel);
+    assert(ranked_count == 77U);
+
+    assert(
+        log_service_table_rank_errors(
+            &table,
+            5U,
+            NULL,
+            &ranked_count
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    assert(ranked_count == 77U);
+
+    assert(
+        log_service_table_rank_errors(
+            &table,
+            5U,
+            &ranked,
+            NULL
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    assert(ranked == &sentinel);
+    assert(ranked_count == 77U);
+
+    printf("[PASS] Ranking rejects invalid arguments safely\n");
+
+    log_service_table_destroy(&table);
+}
+
+
+static void test_rank_rejects_invalid_table_states(void)
+{
+    log_service_stats_t entry = {0};
+
+    entry.service_name = "api";
+    entry.severity_counts[LOG_ERROR] = 1U;
+
+    log_service_table_t invalid_table = {
+        .entries = &entry,
+        .capacity = 1U,
+        .count = 0U
+    };
+
+    log_service_error_rank_t sentinel = {0};
+    log_service_error_rank_t *ranked = &sentinel;
+    size_t ranked_count = 55U;
+
+    /* Occupied-slot count does not match table->count. */
+    assert(
+        log_service_table_rank_errors(
+            &invalid_table,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    assert(ranked == &sentinel);
+    assert(ranked_count == 55U);
+
+    /* Table count cannot exceed capacity. */
+    invalid_table.count = 2U;
+
+    assert(
+        log_service_table_rank_errors(
+            &invalid_table,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    /* Occupied entries cannot have empty service names. */
+    invalid_table.count = 1U;
+    entry.service_name = "";
+
+    assert(
+        log_service_table_rank_errors(
+            &invalid_table,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    /* A positive capacity requires a non-NULL slot array. */
+    invalid_table.entries = NULL;
+    invalid_table.capacity = 1U;
+    invalid_table.count = 0U;
+
+    assert(
+        log_service_table_rank_errors(
+            &invalid_table,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    /* A zero capacity requires a NULL slot array and zero count. */
+    invalid_table.entries = &entry;
+    invalid_table.capacity = 0U;
+    invalid_table.count = 0U;
+
+    assert(
+        log_service_table_rank_errors(
+            &invalid_table,
+            5U,
+            &ranked,
+            &ranked_count
+        ) == LOG_STATS_INVALID_ARGUMENT
+    );
+
+    assert(ranked == &sentinel);
+    assert(ranked_count == 55U);
+
+    printf("[PASS] Ranking rejects inconsistent service tables\n");
+}
+
+
+static void test_rank_allocation_failure_preserves_outputs(void)
+{
+    log_service_table_t table = {0};
+
+    record_service_level(&table, "payment-api", LOG_ERROR, 5);
+    record_service_level(&table, "authentication", LOG_ERROR, 3);
+
+    log_service_error_rank_t sentinel = {0};
+    log_service_error_rank_t *ranked = &sentinel;
+    size_t ranked_count = 123U;
+
+    reset_allocation_failures();
+    fail_on_wrapped_malloc_call = 1U;
+
+    log_stats_status_t status =
+        log_service_table_rank_errors(
+            &table,
+            5U,
+            &ranked,
+            &ranked_count
+        );
+
+    size_t malloc_calls = wrapped_malloc_calls;
+
+    reset_allocation_failures();
+
+    assert(status == LOG_STATS_NO_MEMORY);
+    assert(malloc_calls == 1U);
+
+    /* Failed ranking must not overwrite caller outputs. */
+    assert(ranked == &sentinel);
+    assert(ranked_count == 123U);
+
+    printf("[PASS] Ranking allocation failure preserves caller outputs\n");
+
+    log_service_table_destroy(&table);
+}
+
 
 /* ============================================================
  * TEST RUNNER
@@ -1272,6 +1683,16 @@ int main(void)
     test_resize_table_allocation_failure();
     test_worker_record_allocation_failure_preserves_all_counters();
     test_service_aggregation_preserves_partial_table_on_allocation_failure();
+
+    printf("\n========== SERVICE ERROR RANKING TESTS ==========\n");
+
+    test_rank_services_by_error_count();
+    test_rank_ties_alphabetically();
+    test_rank_respects_result_limit();
+    test_rank_empty_and_zero_error_tables();
+    test_rank_rejects_invalid_arguments();
+    test_rank_rejects_invalid_table_states();
+    test_rank_allocation_failure_preserves_outputs();
 
     printf("\nAll service table tests passed.\n");
 

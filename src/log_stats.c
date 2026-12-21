@@ -644,3 +644,161 @@ void log_service_table_destroy(log_service_table_t *table)
     table->capacity = 0U;
     table->count = 0U;
 }
+
+
+static int compare_service_error_ranks(
+    const void *left,
+    const void *right
+)
+{
+    const log_service_error_rank_t *a = left;
+    const log_service_error_rank_t *b = right;
+
+    if (a->error_count > b->error_count) {
+        return -1;
+    }
+
+    if (a->error_count < b->error_count) {
+        return 1;
+    }
+
+    return strcmp(
+        a->service->service_name,
+        b->service->service_name
+    );
+}
+
+/*
+ * Create a ranking of services by ERROR record count.
+ *
+ * The original service table is never modified.
+ * Returned service pointers are borrowed from the original table.
+ */
+log_stats_status_t log_service_table_rank_errors(
+    const log_service_table_t *table,
+    size_t limit,
+    log_service_error_rank_t **ranked_out,
+    size_t *ranked_count_out
+)
+{
+    if (table == NULL ||
+        ranked_out == NULL ||
+        ranked_count_out == NULL) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    /*
+     * Validate the basic table representation.
+     */
+    if (table->count > table->capacity ||
+        (table->capacity == 0U &&
+         (table->entries != NULL || table->count != 0U)) ||
+        (table->capacity > 0U && table->entries == NULL)) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    /*
+     * First pass:
+     * Validate the number of occupied slots and count services
+     * that have at least one ERROR record.
+     */
+    size_t observed_count = 0U;
+    size_t eligible_count = 0U;
+
+    for (size_t slot = 0U; slot < table->capacity; slot++) {
+        const log_service_stats_t *entry = &table->entries[slot];
+
+        if (entry->service_name == NULL) {
+            continue;
+        }
+
+        if (entry->service_name[0] == '\0') {
+            return LOG_STATS_INVALID_ARGUMENT;
+        }
+
+        observed_count++;
+
+        if (observed_count > table->count) {
+            return LOG_STATS_INVALID_ARGUMENT;
+        }
+
+        if (entry->severity_counts[LOG_ERROR] > 0U) {
+            eligible_count++;
+        }
+    }
+
+    if (observed_count != table->count) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    /*
+     * Empty results and zero limits require no allocation.
+     * Outputs are modified only after successful validation.
+     */
+    if (limit == 0U || eligible_count == 0U) {
+        *ranked_out = NULL;
+        *ranked_count_out = 0U;
+
+        return LOG_STATS_OK;
+    }
+
+    /*
+     * Check allocation-size multiplication for overflow.
+     */
+    if (eligible_count > SIZE_MAX / sizeof(log_service_error_rank_t)) {
+        return LOG_STATS_OVERFLOW;
+    }
+
+    /*
+     * Allocate space for every eligible service.
+     * We sort all eligible services before applying the limit.
+     */
+    log_service_error_rank_t *ranked =
+        malloc(eligible_count * sizeof(*ranked));
+
+    if (ranked == NULL) {
+        return LOG_STATS_NO_MEMORY;
+    }
+
+    /*
+     * Second pass:
+     * Populate the ranking array with borrowed service pointers.
+     */
+    size_t ranked_index = 0U;
+
+    for (size_t slot = 0U; slot < table->capacity; slot++) {
+        const log_service_stats_t *entry = &table->entries[slot];
+
+        if (entry->service_name == NULL ||
+            entry->severity_counts[LOG_ERROR] == 0U) {
+            continue;
+        }
+
+        ranked[ranked_index].service = entry;
+        ranked[ranked_index].error_count =
+            entry->severity_counts[LOG_ERROR];
+
+        ranked_index++;
+    }
+
+    /*
+     * Sort by descending error count and alphabetical service name.
+     */
+    qsort(
+        ranked,
+        eligible_count,
+        sizeof(*ranked),
+        compare_service_error_ranks
+    );
+
+    /*
+     * Return no more than the requested number of services.
+     */
+    size_t result_count =
+        limit < eligible_count ? limit : eligible_count;
+
+    *ranked_out = ranked;
+    *ranked_count_out = result_count;
+
+    return LOG_STATS_OK;
+}

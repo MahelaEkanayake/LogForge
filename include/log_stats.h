@@ -122,6 +122,20 @@ log_stats_status_t log_stats_aggregate(
 );
 
 /*
+ * One service's position in an error-count ranking.
+ *
+ * service:
+ *   Borrowed pointer to an entry in the original service table.
+ *
+ * error_count:
+ *   Snapshot of the service's LOG_ERROR count when ranking was created.
+ */
+typedef struct {
+    const log_service_stats_t *service;
+    size_t error_count;
+} log_service_error_rank_t;
+
+/*
  * Calculate a deterministic hash value for a service name.
  *
  * Uses the DJB2 hash algorithm.
@@ -148,6 +162,40 @@ log_stats_status_t log_service_table_find(
     const log_service_table_t *table,
     const char *service_name,
     const log_service_stats_t **entry_out
+);
+
+/*
+ * Create a ranking of services by ERROR record count.
+ *
+ * Ordering:
+ *   1. Descending error count.
+ *   2. strcmp() ascending service name for ties.
+ *
+ * Services with zero ERROR records are excluded.
+ *
+ * At most limit entries are returned.
+ *
+ * ranked_out:
+ *   Receives a heap-allocated array owned by the caller.
+ *
+ * ranked_count_out:
+ *   Receives the number of returned entries.
+ *
+ * Ownership:
+ *   The caller must free the returned array.
+ *   Individual service pointers are borrowed from table.
+ *   The table must remain alive and unchanged while the ranking is used.
+ *
+ * Empty results and limit == 0 are successful.
+ * In these cases, ranked_out receives NULL and ranked_count_out receives 0.
+ *
+ * Output parameters are modified only on success.
+ */
+log_stats_status_t log_service_table_rank_errors(
+    const log_service_table_t *table,
+    size_t limit,
+    log_service_error_rank_t **ranked_out,
+    size_t *ranked_count_out
 );
 
 /*

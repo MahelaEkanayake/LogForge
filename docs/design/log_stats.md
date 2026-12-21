@@ -78,11 +78,39 @@ If the pool cannot be safely shut down and destroyed under the processor's
 bounded cleanup policy, the processor fails fast rather than freeing state
 that a worker might still access.
 
-## 5. Scope
+## 5. Service error ranking — M6.4
+
+`log_service_table_rank_errors()` creates a separate ranking of services by
+`severity_counts[LOG_ERROR]`. It excludes services with zero ERROR records and
+orders eligible entries by descending error count. Equal counts are ordered by
+ascending `strcmp()` comparison of service names, making the result
+deterministic for a fixed set of service names and counts.
+
+The function validates the table representation and verifies that the observed
+number of occupied slots equals `table->count`. It counts eligible services,
+allocates one result array, fills it with borrowed pointers to service entries
+and snapshots of their error counts, then sorts the array with `qsort()`. The
+hash table itself is not modified. A zero limit or no eligible services is a
+successful empty result (`NULL` array and zero result count).
+
+The caller owns and must `free()` the returned ranking array. The service
+pointers inside it are borrowed from the source table; the source table must
+remain alive and unchanged while those pointers are used. The API does not add
+synchronization, so callers must not rank concurrently with table mutation.
+Allocation failure and size-multiplication overflow are reported without
+modifying the caller's output parameters.
+
+For `C` table slots and `E` services with at least one ERROR record, the current
+implementation takes O(C + E log E) time and O(E) additional memory. It sorts
+all eligible services before applying the requested result limit. Ranking is
+performed after processing and does not add work to the record-processing hot
+path.
+
+## 6. Scope
 
 M6.2 implements severity counters; M6.3 adds per-worker service tables and
-merges them into result-owned service statistics. The CLI prints the distinct
-service count and each service's total and severity distribution. M6.3.6 adds a
-high-cardinality correctness/stress regression covering 4,096 distinct service
-names in sequential and parallel processing. Service ranking and JSON output
-remain future work; systematic benchmarking is tracked separately under M8.
+merges them into result-owned service statistics. M6.3.6 adds a high-cardinality
+correctness/stress regression covering 4,096 distinct service names in
+sequential and parallel processing. M6.4 adds the service error-ranking API and
+CLI top-five presentation. JSON output remains future work; systematic
+benchmarking is tracked separately under M8.

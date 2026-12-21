@@ -5,7 +5,8 @@
 The command-line interface connects the LogForge application entry point
 (`src/main.c`) to the sequential and parallel processing APIs. It provides an
 explicit interface for selecting an input file and processing mode, displays
-processed records, and reports processor totals and per-service statistics.
+processed records, and reports processor totals, per-service statistics, and
+the top error-prone services.
 
 ## 2. Invocation
 
@@ -44,26 +45,43 @@ such as `--input=PATH` are not supported.
   fail.
 - After processing, the CLI prints lines read, records accepted, records
   processed, invalid records, and the number of distinct services.
-- The CLI then prints one line per service containing its total record count
-  and DEBUG, INFO, WARNING, and ERROR counts. Rows follow hash-table slot
+- The CLI prints one line per service containing its total record count and
+  DEBUG, INFO, WARNING, and ERROR counts. Rows follow hash-table slot
   traversal order; they are not ranked by record or error count.
+- The CLI then displays a separate **Top Error-Prone Services** section.
+- The ranking uses each service's `LOG_ERROR` count. Services are ordered by
+  descending error count. Equal counts are ordered by ascending
+  `strcmp()` service-name comparison.
+- Services with zero ERROR records are excluded from the ranking.
+- The CLI displays at most five services. If fewer than five services have
+  errors, only those services are displayed.
+- If no service has recorded an ERROR entry, the CLI displays:
+  `No services have recorded ERROR entries.`
+- The ranking is generated after processing completes. It does not modify the
+  original service statistics table or add work to the record-processing hot
+  path.
+- The ranking API returns a heap-allocated array. The CLI frees this array
+  after displaying the ranking. Service pointers within the array are borrowed
+  from the processor result and remain valid while that result is alive.
 - Parallel mode also reports the configured worker count and queue capacity.
 - If processing fails, the CLI reports the processor error and any available
   partial result counts to standard error.
+- If ranking generation fails, the CLI reports the statistics or allocation
+  error, destroys the processor result, and exits unsuccessfully.
 
 The callback emits one `fprintf()` operation per complete record line. POSIX
 stdio stream locking prevents concurrent worker callbacks from interleaving
 individual calls to the same `stdout` stream. The CLI does not maintain shared
 mutable analytics state. Severity and per-service aggregation are performed
-inside the processing engine; the CLI renders the per-service results after
-processing completes.
+inside the processing engine. Service ranking is performed by the statistics
+module after processing completes, against the result-owned service table.
 
 ## 4. Exit status
 
 | Exit status | Meaning |
 |---:|---|
-| `0` | Help displayed or processing completed successfully. |
-| `1` | Input, processing, worker-pool, or standard-output failure. |
+| `0` | Help displayed or processing and summary completed successfully. |
+| `1` | Input, processing, worker-pool, statistics-ranking, or standard-output failure. |
 | `2` | Invalid CLI syntax or configuration. |
 
 A missing or unreadable input path is a processing error and returns `1`.
@@ -72,7 +90,8 @@ Malformed input records are counted and skipped; processing can still return
 
 ## 5. Scope boundaries
 
-The CLI provides configuration, record display, processing totals, and
-per-service severity summaries. It does not yet rank services by error count,
-provide JSON output, or include benchmark reporting. Those are separate future
-work; benchmarking is tracked under M8.
+The CLI provides configuration, record display, processing totals,
+per-service severity summaries, and top-five error-prone service ranking.
+
+JSON output and benchmark reporting remain future work. Benchmarking is
+tracked under M8.

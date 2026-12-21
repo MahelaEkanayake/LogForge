@@ -154,3 +154,11 @@ UndefinedBehaviorSanitizer, and ThreadSanitizer suites.
 This is a deterministic correctness/stress test, not a benchmark. It uses no
 wall-clock pass/fail threshold. Systematic throughput, latency, and scalability
 measurements remain in the M8 benchmarking scope. See the [M6.3.6 test plan](../testing/high_cardinality_test_plan.md).
+
+
+## 8. Follow-on ranking feature
+
+M6.4 builds on the result-owned service table defined here. The separate
+[service error ranking design](service_ranking.md) specifies how ERROR-bearing
+services are ranked after processing without mutating this table or adding work
+to the worker record-processing path.

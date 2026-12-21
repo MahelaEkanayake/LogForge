@@ -2,7 +2,7 @@
 
 **LogForge** is a C-based log analytics engine under development. It is being built as a practical systems-programming project covering C, Linux/POSIX APIs, memory ownership, file I/O, concurrency, testing, debugging, and performance engineering.
 
-> **Project status:** M1–M5.5 are implemented and tested. M6.1–M6.3.6 complete checked worker statistics, per-service aggregation, CLI summaries, and high-cardinality stress validation. Sanitizer and concurrency regression coverage is maintained throughout development.
+> **Project status:** M1–M5.5 and M6.1–M6.4 are implemented and tested. M6 includes checked worker statistics, per-service aggregation, high-cardinality validation, and top error-prone service ranking in the CLI. Sanitizer and concurrency regression coverage is maintained throughout development.
 
 ## Project goals
 
@@ -10,6 +10,7 @@
 - Parse log records into structured fields.
 - Classify records by severity and service.
 - Calculate aggregate log statistics.
+- Rank services by their ERROR-record counts.
 - Support sequential and multithreaded processing.
 - Use a bounded producer-consumer queue and a configurable worker pool.
 - Measure throughput, execution time, memory use, and worker scalability.
@@ -61,8 +62,9 @@ the default. Worker and queue options are accepted only with parallel mode.
 Malformed records are skipped and counted. A successful run prints each
 parsed record followed by a summary of lines read, accepted records, completed
 records, invalid records, the number of distinct services, and each service's
-record/severity totals. Parallel record output is not guaranteed to follow
-input order. See [the CLI design](docs/design/cli.md) for the full interface
+record/severity totals. It then displays up to five services ranked by ERROR
+count, with alphabetical service-name ordering for ties. Parallel record output
+is not guaranteed to follow input order. See [the CLI design](docs/design/cli.md) for the full interface
 and exit-status contract.
 
 The repository includes an eight-record example at `data/sample.log`. High-cardinality sequential and parallel statistics validation is available with `make test-cardinality`; see the [M6.3.6 test plan](docs/testing/high_cardinality_test_plan.md).
@@ -150,9 +152,9 @@ The callback borrows the task pointer and must not free or retain it after retur
 
 M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, malformed records, aggregate severity totals, and aggregate per-service totals. `log_processor_result_t` owns its service table and must be released with `log_processor_result_destroy()`. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. M5.5 connects the processor to the application CLI.
 
-### M6 — Per-worker statistics and aggregation (in progress)
+### M6 — Per-worker statistics, service aggregation, and error ranking (completed)
 
-M6.1 provides checked statistics primitives. M6.2 integrates worker-local severity counting and post-shutdown aggregation. M6.3 adds a service hash table to each worker's statistics, records service and severity counts transactionally, aggregates service tables after all workers terminate, and transfers the aggregate into caller-owned processing results. The CLI prints distinct services and per-service severity totals. Workers do not share mutable statistics tables or take a shared statistics mutex on the record-processing path.
+M6.1 provides checked statistics primitives. M6.2 integrates worker-local severity counting and post-shutdown aggregation. M6.3 adds a service hash table to each worker's statistics, records service and severity counts transactionally, aggregates service tables after all workers terminate, and transfers the aggregate into caller-owned processing results. M6.3.6 validates 4,096 distinct services in sequential and parallel processing. M6.4 adds `log_service_table_rank_errors()`, which ranks services by descending ERROR count with alphabetical tie-breaking, excludes zero-error services, and returns a caller-owned array of borrowed service pointers. The CLI displays the top five after processing completes. Ranking is post-processing and adds no shared state or locking to the record-processing path.
 
 ## Build and test
 
@@ -209,6 +211,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 - [Worker pool design](docs/design/worker_pool.md)
 - [Log processor design](docs/design/log_processor.md)
 - [Per-worker statistics design](docs/design/log_stats.md)
+- [Service error ranking design — M6.4](docs/design/service_ranking.md)
 - [Command-line interface design](docs/design/cli.md)
 - [M1 test plan](docs/testing/m1_test_plan.md)
 - [M2 test plan](docs/testing/m2_test_plan.md)
@@ -216,6 +219,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 - [M4 worker pool test plan](docs/testing/worker_pool_test_plan.md)
 - [M5 log processor test plan](docs/testing/log_processor_test_plan.md)
 - [CLI integration test plan](docs/testing/cli_test_plan.md)
+- [Service error ranking test plan — M6.4](docs/testing/service_ranking_test_plan.md)
 - [ADR-001: In-place parsing](docs/decisions/ADR-001-in-place-parsing.md)
 - [ADR-002: Task-owned input buffer](docs/decisions/ADR-002-task-owned-input-buffer.md)
 - [ADR-003: Dynamic file reader](docs/decisions/ADR-003-dynamic-file-reader.md)
@@ -231,7 +235,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 | M3 | Bounded queue, mutex, condition variables, close and drain | Completed and tested |
 | M4 | Configurable POSIX worker thread pool and lifecycle | Completed and tested |
 | M5 | Sequential and parallel processing engine, ownership, error-path regression, and CLI | Completed and tested |
-| M6 | Per-worker severity and per-service statistics, aggregation, CLI summaries, and high-cardinality validation | Completed (M6.1–M6.3.6) |
+| M6 | Per-worker severity and per-service statistics, aggregation, high-cardinality validation, and top error-prone service ranking | Completed (M6.1–M6.4) |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
 | M8 | Benchmarking and performance analysis | Planned |
 | M9 | Release workflow and complete engineering documentation | Planned |
@@ -248,4 +252,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, and the M6.3.6 high-cardinality regression are implemented and tested. Top-service ranking and benchmarking remain future work.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output and benchmarking remain future work.

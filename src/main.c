@@ -9,6 +9,7 @@
 
 #define DEFAULT_WORKER_COUNT ((size_t)4)
 #define DEFAULT_QUEUE_CAPACITY ((size_t)64)
+#define CLI_TOP_ERROR_SERVICE_LIMIT ((size_t)5)
 
 typedef enum {
     PROCESSING_MODE_SEQUENTIAL = 0,
@@ -270,11 +271,31 @@ static const char *processor_status_message(log_processor_status_t status)
     }
 }
 
-static void print_summary(
+static log_stats_status_t print_summary(
     const cli_options_t *options,
     const log_processor_result_t *result
 )
 {
+    log_service_error_rank_t *ranked = NULL;
+    size_t ranked_count = 0U;
+
+    /*
+     * Generate ranking before printing.
+     * This allows the caller to handle allocation or validation failure
+     * without producing a partial summary.
+     */
+    log_stats_status_t stats_status =
+        log_service_table_rank_errors(
+            &result->service_stats,
+            CLI_TOP_ERROR_SERVICE_LIMIT,
+            &ranked,
+            &ranked_count
+        );
+
+    if (stats_status != LOG_STATS_OK) {
+        return stats_status;
+    }
+
     printf("\nProcessing summary\n");
     printf("Mode: %s\n",
         options->mode == PROCESSING_MODE_PARALLEL ? "parallel" : "sequential");
@@ -303,10 +324,40 @@ static void print_summary(
         );
     }
 
+    printf("\nTOP ERROR-PRONE SERVICES\n");
+    printf("-----------------------------------------------\n");
+
+    if (ranked_count == 0U) {
+        printf("No services have recorded ERROR entries.\n");
+    }
+    else {
+        printf("%-6s %-26s %s\n", "Rank", "Service", "Error Count");
+        printf("-----------------------------------------------\n");
+
+        for (size_t i = 0; i < ranked_count; i++) {
+            printf(
+                "%-6zu %-26s %zu\n",
+                i + 1U,
+                ranked[i].service->service_name,
+                ranked[i].error_count
+            );
+        }
+    }
+
+    printf("-----------------------------------------------\n");
+
     if (options->mode == PROCESSING_MODE_PARALLEL) {
         printf("Workers: %zu\n", options->worker_count);
         printf("Queue capacity: %zu\n", options->queue_capacity);
     }
+
+    /*
+     * The ranking array owns its allocation.
+     * Service pointers inside it are borrowed from result->service_stats.
+     */
+    free(ranked);
+
+    return LOG_STATS_OK;
 }
 
 int main(int argc, char *argv[])
@@ -377,7 +428,27 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    print_summary(&options, &result);
+    log_stats_status_t summary_status =
+        print_summary(&options, &result);
+
+    if (summary_status != LOG_STATS_OK) {
+        if (summary_status == LOG_STATS_NO_MEMORY) {
+            fprintf(
+                stderr,
+                "LogForge: memory allocation failed while generating the service error ranking.\n"
+            );
+        }
+        else {
+            fprintf(
+                stderr,
+                "LogForge: could not generate the service error ranking (statistics status: %d).\n",
+                (int)summary_status
+            );
+        }
+
+        log_processor_result_destroy(&result);
+        return EXIT_FAILURE;
+    }
 
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fprintf(stderr, "LogForge: failed to write the processing summary.\n");

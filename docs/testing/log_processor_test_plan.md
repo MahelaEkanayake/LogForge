@@ -174,5 +174,6 @@ extracting the updated archive.
 - Per-service analytics and CLI service summaries are covered by M6.3.5.
 - High-cardinality sequential and parallel processing is covered by the
   [M6.3.6 high-cardinality test plan](high_cardinality_test_plan.md).
-- Error-prone service ranking and JSON output remain future feature work;
-  systematic benchmark tooling is tracked under M8.
+- Service error-ranking API behaviour is covered by the [M6.4 service ranking test plan](service_ranking_test_plan.md); CLI rendering is covered by the [CLI integration test plan](cli_test_plan.md).
+- JSON output remains future feature work; systematic benchmark tooling is
+  tracked under M8.
