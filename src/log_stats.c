@@ -1,6 +1,21 @@
+#include <string.h>
+#include <stdint.h>
+#include <stdlib.h>
+
 #include "log_stats.h"
 
-#include <stdint.h>
+
+/* Initial capacity for a newly created service table. */
+#define LOG_SERVICE_TABLE_INITIAL_CAPACITY 16U
+
+/* Maximum desired load factor: 75%. */
+#define LOG_SERVICE_TABLE_LOAD_NUMERATOR 3U
+#define LOG_SERVICE_TABLE_LOAD_DENOMINATOR 4U
+
+
+/* ============================================================
+ * WORKER STATISTICS
+ * ============================================================ */
 
 log_stats_status_t log_stats_record(
     log_worker_stats_t *worker_stats,
@@ -13,6 +28,7 @@ log_stats_status_t log_stats_record(
 
     /* The unsigned conversion also rejects negative enum values. */
     unsigned int level = (unsigned int)record->level;
+
     if (level >= (unsigned int)LOG_LEVEL_COUNT) {
         return LOG_STATS_INVALID_LEVEL;
     }
@@ -29,6 +45,7 @@ log_stats_status_t log_stats_record(
     return LOG_STATS_OK;
 }
 
+
 log_stats_status_t log_stats_aggregate(
     const log_worker_stats_t *worker_stats,
     size_t worker_count,
@@ -36,13 +53,14 @@ log_stats_status_t log_stats_aggregate(
 )
 {
     if (aggregate_out == NULL ||
-        (worker_count > 0 && worker_stats == NULL)) {
+        (worker_count > 0U && worker_stats == NULL)) {
         return LOG_STATS_INVALID_ARGUMENT;
     }
 
     log_aggregate_stats_t aggregate = {0};
 
     for (size_t worker = 0; worker < worker_count; worker++) {
+
         if (worker_stats[worker].records_processed >
             SIZE_MAX - aggregate.records_processed) {
             return LOG_STATS_OVERFLOW;
@@ -51,10 +69,15 @@ log_stats_status_t log_stats_aggregate(
         aggregate.records_processed +=
             worker_stats[worker].records_processed;
 
-        for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
-            size_t count = worker_stats[worker].severity_counts[level];
+        for (size_t level = 0;
+             level < (size_t)LOG_LEVEL_COUNT;
+             level++) {
 
-            if (count > SIZE_MAX - aggregate.severity_counts[level]) {
+            size_t count =
+                worker_stats[worker].severity_counts[level];
+
+            if (count >
+                SIZE_MAX - aggregate.severity_counts[level]) {
                 return LOG_STATS_OVERFLOW;
             }
 
@@ -64,5 +87,525 @@ log_stats_status_t log_stats_aggregate(
 
     /* Preserve the caller's output if validation or overflow fails. */
     *aggregate_out = aggregate;
+
     return LOG_STATS_OK;
+}
+
+
+/* ============================================================
+ * SERVICE HASHING
+ * ============================================================ */
+
+/*
+ * Calculate a hash value for a service name.
+ *
+ * Uses the DJB2 hash algorithm.
+ * Arithmetic uses size_t, so unsigned overflow is defined.
+ */
+log_stats_status_t log_service_hash(
+    const char *service_name,
+    size_t *hash_out
+)
+{
+    if (service_name == NULL ||
+        service_name[0] == '\0' ||
+        hash_out == NULL) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    size_t hash = 5381U;
+
+    const unsigned char *cursor =
+        (const unsigned char *)service_name;
+
+    while (*cursor != '\0') {
+        hash = hash * 33U + (size_t)*cursor;
+        cursor++;
+    }
+
+    *hash_out = hash;
+
+    return LOG_STATS_OK;
+}
+
+
+/* ============================================================
+ * SERVICE TABLE LOOKUP
+ * ============================================================ */
+
+log_stats_status_t log_service_table_find(
+    const log_service_table_t *table,
+    const char *service_name,
+    const log_service_stats_t **entry_out
+)
+{
+    if (table == NULL ||
+        service_name == NULL ||
+        service_name[0] == '\0' ||
+        entry_out == NULL) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    if (table->count > table->capacity) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    /*
+     * A zero-initialized table is a valid empty table.
+     */
+    if (table->capacity == 0U) {
+
+        if (table->entries != NULL || table->count != 0U) {
+            return LOG_STATS_INVALID_ARGUMENT;
+        }
+
+        return LOG_STATS_NOT_FOUND;
+    }
+
+    if (table->entries == NULL) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    size_t hash = 0U;
+
+    log_stats_status_t status =
+        log_service_hash(service_name, &hash);
+
+    if (status != LOG_STATS_OK) {
+        return status;
+    }
+
+    size_t index = hash % table->capacity;
+
+    /*
+     * Linear probing.
+     *
+     * The loop is bounded by capacity to guarantee termination,
+     * even when the table is completely full.
+     */
+    for (size_t probe = 0;
+         probe < table->capacity;
+         probe++) {
+
+        const log_service_stats_t *entry =
+            &table->entries[index];
+
+        /* Empty slot means the service does not exist. */
+        if (entry->service_name == NULL) {
+            return LOG_STATS_NOT_FOUND;
+        }
+
+        /* Compare hashes before comparing full strings. */
+        if (entry->hash_value == hash &&
+            strcmp(entry->service_name, service_name) == 0) {
+
+            *entry_out = entry;
+
+            return LOG_STATS_OK;
+        }
+
+        /* Move to the next slot, wrapping around if necessary. */
+        index++;
+
+        if (index == table->capacity) {
+            index = 0U;
+        }
+    }
+
+    return LOG_STATS_NOT_FOUND;
+}
+
+
+/* ============================================================
+ * SERVICE TABLE INTERNAL HELPERS
+ * ============================================================ */
+
+/*
+ * Copy a service name into table-owned memory.
+ *
+ * Returns NULL if allocation fails.
+ */
+static char *log_service_name_copy(const char *service_name)
+{
+    size_t length = strlen(service_name);
+
+    if (length == SIZE_MAX) {
+        return NULL;
+    }
+
+    char *copy = malloc(length + 1U);
+
+    if (copy == NULL) {
+        return NULL;
+    }
+
+    memcpy(copy, service_name, length + 1U);
+
+    return copy;
+}
+
+
+/*
+ * Calculate the maximum occupied slots allowed by the
+ * 75% load-factor threshold.
+ *
+ * The calculation avoids multiplying capacity directly by 3,
+ * which could overflow size_t for very large capacities.
+ */
+static size_t log_service_table_max_occupancy(size_t capacity)
+{
+    return (capacity / LOG_SERVICE_TABLE_LOAD_DENOMINATOR) *
+               LOG_SERVICE_TABLE_LOAD_NUMERATOR
+           +
+           ((capacity % LOG_SERVICE_TABLE_LOAD_DENOMINATOR) *
+               LOG_SERVICE_TABLE_LOAD_NUMERATOR) /
+               LOG_SERVICE_TABLE_LOAD_DENOMINATOR;
+}
+
+
+/*
+ * Place an existing entry into an array using linear probing.
+ *
+ * This function does not allocate or free memory.
+ *
+ * Ownership of the service_name pointer remains with the caller.
+ */
+static int log_service_table_place_entry(
+    log_service_stats_t *entries,
+    size_t capacity,
+    const log_service_stats_t *entry
+)
+{
+    if (entries == NULL ||
+        capacity == 0U ||
+        entry == NULL ||
+        entry->service_name == NULL) {
+        return 0;
+    }
+
+    size_t index = entry->hash_value % capacity;
+
+    for (size_t probe = 0; probe < capacity; probe++) {
+
+        if (entries[index].service_name == NULL) {
+            entries[index] = *entry;
+            return 1;
+        }
+
+        index++;
+
+        if (index == capacity) {
+            index = 0U;
+        }
+    }
+
+    return 0;
+}
+
+
+/* ============================================================
+ * SERVICE TABLE RECORDING AND INSERTION
+ * ============================================================ */
+
+/*
+ * Record one log record against a service.
+ *
+ * Existing service:
+ *   Update its counters after checking for overflow.
+ *
+ * New service:
+ *   Copy its name, allocate storage if needed, and insert it.
+ *
+ * Resizing:
+ *   Allocate a new array and rehash existing entries.
+ *   Existing service-name allocations are transferred, not duplicated.
+ *
+ * On failure, the original table remains unchanged.
+ */
+log_stats_status_t log_service_table_record(
+    log_service_table_t *table,
+    const char *service_name,
+    const log_record_t *record
+)
+{
+    if (table == NULL ||
+        service_name == NULL ||
+        service_name[0] == '\0' ||
+        record == NULL) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    /* Reject invalid severity values, including negative values. */
+    unsigned int level = (unsigned int)record->level;
+
+    if (level >= (unsigned int)LOG_LEVEL_COUNT) {
+        return LOG_STATS_INVALID_LEVEL;
+    }
+
+    /* Validate the table representation. */
+    if (table->count > table->capacity) {
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    if (table->capacity == 0U) {
+
+        if (table->entries != NULL || table->count != 0U) {
+            return LOG_STATS_INVALID_ARGUMENT;
+        }
+
+    } else if (table->entries == NULL) {
+
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    size_t hash = 0U;
+
+    log_stats_status_t status =
+        log_service_hash(service_name, &hash);
+
+    if (status != LOG_STATS_OK) {
+        return status;
+    }
+
+    /*
+     * First search for an existing service.
+     *
+     * Remember the first empty slot in case a new entry is needed.
+     */
+    size_t empty_index = SIZE_MAX;
+
+    if (table->capacity > 0U) {
+
+        size_t index = hash % table->capacity;
+
+        for (size_t probe = 0;
+             probe < table->capacity;
+             probe++) {
+
+            log_service_stats_t *entry =
+                &table->entries[index];
+
+            if (entry->service_name == NULL) {
+                empty_index = index;
+                break;
+            }
+
+            if (entry->hash_value == hash &&
+                strcmp(entry->service_name, service_name) == 0) {
+
+                /* Check both counters before modifying either one. */
+                if (entry->records_processed == SIZE_MAX ||
+                    entry->severity_counts[level] == SIZE_MAX) {
+                    return LOG_STATS_OVERFLOW;
+                }
+
+                entry->records_processed++;
+                entry->severity_counts[level]++;
+
+                return LOG_STATS_OK;
+            }
+
+            index++;
+
+            if (index == table->capacity) {
+                index = 0U;
+            }
+        }
+    }
+
+    /* A new entry would overflow the occupied-slot counter. */
+    if (table->count == SIZE_MAX) {
+        return LOG_STATS_OVERFLOW;
+    }
+
+    /*
+     * Determine whether a new entries array is required.
+     *
+     * Resize when:
+     *   - the table has not yet been allocated;
+     *   - the load-factor threshold has been reached; or
+     *   - no empty slot could be found.
+     */
+    int needs_resize = 0;
+
+    size_t new_capacity = table->capacity;
+
+    if (table->capacity == 0U) {
+
+        needs_resize = 1;
+        new_capacity = LOG_SERVICE_TABLE_INITIAL_CAPACITY;
+
+    } else {
+
+        size_t maximum_occupancy =
+            log_service_table_max_occupancy(table->capacity);
+
+        if (table->count >= maximum_occupancy ||
+            empty_index == SIZE_MAX) {
+
+            needs_resize = 1;
+
+            if (table->capacity > SIZE_MAX / 2U) {
+                return LOG_STATS_OVERFLOW;
+            }
+
+            new_capacity = table->capacity * 2U;
+        }
+    }
+
+    /* Check allocation size before calling calloc(). */
+    if (new_capacity > SIZE_MAX / sizeof(log_service_stats_t)) {
+        return LOG_STATS_OVERFLOW;
+    }
+
+    /*
+     * Allocate the service name before modifying the table.
+     */
+    char *name_copy = log_service_name_copy(service_name);
+
+    if (name_copy == NULL) {
+        return LOG_STATS_NO_MEMORY;
+    }
+
+    log_service_stats_t new_entry = {0};
+
+    new_entry.service_name = name_copy;
+    new_entry.hash_value = hash;
+    new_entry.records_processed = 1U;
+    new_entry.severity_counts[level] = 1U;
+
+    /*
+     * Fast path:
+     * The existing array has sufficient capacity.
+     */
+    if (!needs_resize) {
+
+        table->entries[empty_index] = new_entry;
+        table->count++;
+
+        return LOG_STATS_OK;
+    }
+
+    /*
+     * Slow path:
+     * Allocate a replacement array.
+     */
+    log_service_stats_t *new_entries =
+        calloc(new_capacity, sizeof(log_service_stats_t));
+
+    if (new_entries == NULL) {
+
+        free(name_copy);
+
+        return LOG_STATS_NO_MEMORY;
+    }
+
+    /*
+     * Rehash existing entries.
+     *
+     * The service-name allocations are not copied.
+     * Their pointers are transferred into the new array.
+     */
+    size_t moved_entries = 0U;
+
+    if (table->entries != NULL) {
+
+        for (size_t i = 0; i < table->capacity; i++) {
+
+            const log_service_stats_t *old_entry =
+                &table->entries[i];
+
+            if (old_entry->service_name == NULL) {
+                continue;
+            }
+
+            if (!log_service_table_place_entry(
+                    new_entries,
+                    new_capacity,
+                    old_entry)) {
+
+                free(new_entries);
+                free(name_copy);
+
+                return LOG_STATS_INVALID_ARGUMENT;
+            }
+
+            moved_entries++;
+        }
+    }
+
+    /*
+     * Detect an inconsistent occupied-slot count.
+     *
+     * The original table remains untouched at this point.
+     */
+    if (moved_entries != table->count) {
+
+        free(new_entries);
+        free(name_copy);
+
+        return LOG_STATS_INVALID_ARGUMENT;
+    }
+
+    /* Place the new service into the replacement array. */
+    if (!log_service_table_place_entry(
+            new_entries,
+            new_capacity,
+            &new_entry)) {
+
+        free(new_entries);
+        free(name_copy);
+
+        return LOG_STATS_OVERFLOW;
+    }
+
+    /*
+     * Commit the replacement.
+     *
+     * Existing service-name pointers now belong to new_entries.
+     * Only the old entries array itself is freed.
+     */
+    log_service_stats_t *old_entries = table->entries;
+
+    table->entries = new_entries;
+    table->capacity = new_capacity;
+    table->count++;
+
+    free(old_entries);
+
+    return LOG_STATS_OK;
+}
+
+
+/* ============================================================
+ * SERVICE TABLE DESTRUCTION
+ * ============================================================ */
+
+/*
+ * Destroy a service statistics table.
+ *
+ * Frees every table-owned service name and the entries array.
+ * Resets the table to a valid zero-initialized empty state.
+ *
+ * Passing NULL is safe.
+ */
+void log_service_table_destroy(log_service_table_t *table)
+{
+    if (table == NULL) {
+        return;
+    }
+
+    if (table->entries != NULL) {
+
+        for (size_t i = 0; i < table->capacity; i++) {
+            free(table->entries[i].service_name);
+        }
+
+        free(table->entries);
+    }
+
+    /* Leave the table in a valid zero-initialized state. */
+    table->entries = NULL;
+    table->capacity = 0U;
+    table->count = 0U;
 }

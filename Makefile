@@ -31,7 +31,8 @@ TEST_BINARIES = \
     $(TEST_DIR)/test_worker_pool \
     $(TEST_DIR)/test_worker_pool_advanced \
     $(TEST_DIR)/test_log_processor \
-    $(TEST_DIR)/test_log_stats
+    $(TEST_DIR)/test_log_stats \
+    $(TEST_DIR)/test_log_service_table
 
 SANITIZER_BINARIES = \
     $(TEST_DIR)/test_log_parser_san \
@@ -42,7 +43,8 @@ SANITIZER_BINARIES = \
     $(TEST_DIR)/test_worker_pool_san \
     $(TEST_DIR)/test_worker_pool_advanced_san \
     $(TEST_DIR)/test_log_processor_san \
-    $(TEST_DIR)/test_log_stats_san
+    $(TEST_DIR)/test_log_stats_san \
+    $(TEST_DIR)/test_log_service_table_san
 
 TSAN_BINARIES = \
     $(TEST_DIR)/test_task_queue_concurrent_tsan \
@@ -92,6 +94,10 @@ $(TEST_DIR)/test_log_processor: src/log_parser.c src/log_task.c src/log_reader.c
 $(TEST_DIR)/test_log_stats: src/log_stats.c tests/test_log_stats.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
+$(TEST_DIR)/test_log_service_table: src/log_stats.c tests/test_log_service_table.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
+
+
 # AddressSanitizer + UndefinedBehaviorSanitizer binaries.
 $(TEST_DIR)/test_log_parser_san: src/log_parser.c tests/test_log_parser.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
@@ -119,6 +125,9 @@ $(TEST_DIR)/test_log_processor_san: src/log_parser.c src/log_task.c src/log_read
 
 $(TEST_DIR)/test_log_stats_san: src/log_stats.c tests/test_log_stats.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
+
+$(TEST_DIR)/test_log_service_table_san: src/log_stats.c tests/test_log_service_table.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
 # ThreadSanitizer binaries (kept separate from ASan/UBSan).
 $(TEST_DIR)/test_task_queue_concurrent_tsan: src/log_parser.c src/log_task.c src/task_queue.c tests/test_task_queue_concurrent.c $(HEADERS) | $(TEST_DIR)
@@ -164,16 +173,22 @@ test: $(TARGET) $(TEST_BINARIES)
 	@echo "========== CLI INTEGRATION TESTS =========="
 	@sh tests/test_cli.sh ./$(TARGET)
 	@echo
+	@echo "========== SERVICE TABLE TESTS =========="
+	@./$(TEST_DIR)/test_log_service_table
+	@echo
 	@echo "All LogForge tests passed."
 
 # Run only the application command-line integration tests.
 test-cli: $(TARGET)
 	@sh tests/test_cli.sh ./$(TARGET)
 
-# Run only the log statistics unit tests.
-test-stats: $(TEST_DIR)/test_log_stats
+# Run log statistics and service-table unit tests.
+test-stats: $(TEST_DIR)/test_log_stats $(TEST_DIR)/test_log_service_table
 	@echo "========== LOG STATISTICS TESTS =========="
 	@./$(TEST_DIR)/test_log_stats
+	@echo
+	@echo "========== SERVICE TABLE TESTS =========="
+	@./$(TEST_DIR)/test_log_service_table
 
 $(SANITIZED_TARGET): $(SOURCES) $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) -o $@ $(SOURCES)
@@ -211,6 +226,9 @@ test-sanitize: $(SANITIZER_BINARIES) $(SANITIZED_TARGET)
 	@echo
 	@echo "========== CLI ADDRESS/UNDEFINED SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 sh tests/test_cli.sh ./$(SANITIZED_TARGET)
+	@echo
+	@echo "========== SERVICE TABLE SANITIZER TESTS =========="
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_service_table_san
 	@echo
 	@echo "All sanitizer tests passed."
 

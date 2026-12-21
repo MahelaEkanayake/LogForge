@@ -10,6 +10,7 @@
 - [Worker pool design — M4](design/worker_pool.md)
 - [Log processor design — M5/M6](design/log_processor.md)
 - [Per-worker statistics design — M6](design/log_stats.md)
+- [Per-service statistics design — M6.3](design/service_statistics.md)
 - [Command-line interface design — M5.5](design/cli.md)
 
 ## Testing

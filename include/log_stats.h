@@ -10,22 +10,73 @@ typedef enum {
     LOG_STATS_OK = 0,
     LOG_STATS_INVALID_ARGUMENT,
     LOG_STATS_INVALID_LEVEL,
-    LOG_STATS_OVERFLOW
+    LOG_STATS_OVERFLOW,
+    LOG_STATS_NOT_FOUND,
+    LOG_STATS_NO_MEMORY
 } log_stats_status_t;
+
+/*
+ * One service's statistics, stored in an open-addressed hash-table slot.
+ *
+ * service_name:
+ *   Heap-owned, NUL-terminated service name. NULL marks an empty slot.
+ *   Names are compared byte-for-byte and case-sensitively.
+ *
+ * hash_value:
+ *   Cached hash of service_name, used to avoid strcmp() for most probes.
+ *
+ * The service-name allocation belongs to the table slot and must be freed
+ * when the slot/table is destroyed. Slots are moved during table resizing;
+ * ownership of the service_name pointer moves with the slot.
+ */
+typedef struct {
+    char *service_name;
+    size_t hash_value;
+    size_t records_processed;
+    size_t severity_counts[LOG_LEVEL_COUNT];
+} log_service_stats_t;
+
+/*
+ * Worker-local service statistics table.
+ *
+ * Representation: open addressing with linear probing.
+ * A NULL service_name marks an empty slot.
+ *
+ * A zero-initialized table is a valid empty table:
+ *   entries == NULL, capacity == 0, count == 0.
+ *
+ * Storage is allocated lazily when the first service is recorded.
+ *
+ * Once initialized, entries owns an array of capacity slots and each
+ * occupied slot owns its service_name allocation.
+ *
+ * count is the number of occupied slots, not the number of records.
+ *
+ * The table does not support deletion or tombstones.
+ * Service names must be non-NULL and non-empty.
+ *
+ * The table is intended to be mutated by exactly one worker at a time.
+ * It has no internal synchronization.
+ */
+typedef struct {
+    log_service_stats_t *entries;
+    size_t capacity;
+    size_t count;
+} log_service_table_t;
 
 /*
  * Statistics owned by one worker.
  *
  * During parallel processing, only the corresponding worker may modify
- * this structure. It may be read by the aggregator after all workers have
- * terminated.
+ * this structure. It may be read by the aggregator after all workers
+ * have terminated.
  */
 typedef struct {
     size_t records_processed;
     size_t severity_counts[LOG_LEVEL_COUNT];
 } log_worker_stats_t;
 
-/* Combined statistics from all workers. */
+/* Combined severity statistics from all workers. */
 typedef struct {
     size_t records_processed;
     size_t severity_counts[LOG_LEVEL_COUNT];
@@ -33,6 +84,7 @@ typedef struct {
 
 /*
  * Record one processed log record in a worker-owned statistics structure.
+ *
  * The caller must provide exclusive access to worker_stats.
  */
 log_stats_status_t log_stats_record(
@@ -43,14 +95,79 @@ log_stats_status_t log_stats_record(
 /*
  * Combine statistics from worker_count workers.
  *
- * A zero worker_count is valid and produces an all-zero aggregate; in this
- * case worker_stats may be NULL. aggregate_out is changed only on success.
+ * A zero worker_count is valid and produces an all-zero aggregate;
+ * worker_stats may be NULL in this case.
+ *
+ * aggregate_out is changed only on success.
  * Call this only after all workers have terminated.
  */
 log_stats_status_t log_stats_aggregate(
     const log_worker_stats_t *worker_stats,
     size_t worker_count,
     log_aggregate_stats_t *aggregate_out
+);
+
+/*
+ * Calculate a deterministic hash value for a service name.
+ *
+ * Uses the DJB2 hash algorithm.
+ * Rejects NULL and empty names.
+ * hash_out is modified only on success.
+ */
+log_stats_status_t log_service_hash(
+    const char *service_name,
+    size_t *hash_out
+);
+
+/*
+ * Find an existing service in the hash table.
+ *
+ * Returns LOG_STATS_OK when found or LOG_STATS_NOT_FOUND otherwise.
+ *
+ * entry_out is updated only when the service is found.
+ * The function does not allocate memory or modify the table.
+ *
+ * The returned pointer is borrowed from the table. It must not be freed
+ * by the caller and may become invalid after table resizing or destruction.
+ */
+log_stats_status_t log_service_table_find(
+    const log_service_table_t *table,
+    const char *service_name,
+    const log_service_stats_t **entry_out
+);
+
+/*
+ * Record one log record against a service.
+ *
+ * If the service already exists, its statistics are updated.
+ * Otherwise, a new service entry is created.
+ *
+ * The table grows automatically when its load factor reaches the
+ * implementation-defined threshold.
+ *
+ * The service name is copied into table-owned memory. The caller retains
+ * ownership of the original service_name string.
+ *
+ * On failure, existing table contents and statistics remain unchanged.
+ *
+ * The caller must provide exclusive access to the table.
+ */
+log_stats_status_t log_service_table_record(
+    log_service_table_t *table,
+    const char *service_name,
+    const log_record_t *record
+);
+
+/*
+ * Destroy a service statistics table.
+ *
+ * Frees every table-owned service name and the entries array.
+ * Resets the table to a valid zero-initialized empty state.
+ *
+ * Passing NULL is safe.
+ */
+void log_service_table_destroy(
+    log_service_table_t *table
 );
 
 #endif /* LOGFORGE_LOG_STATS_H */
