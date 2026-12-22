@@ -41,19 +41,13 @@ typedef struct {
 
 static log_task_t *make_task(char identifier)
 {
-    log_task_t *task = calloc(1U, sizeof(*task));
-    if (task == NULL) {
+    char input[2] = {identifier, '\0'};
+    log_task_t *task = NULL;
+
+    if (create_raw_log_task_with_status(input, &task) != LOG_TASK_OK) {
         return NULL;
     }
 
-    task->buffer = malloc(2U);
-    if (task->buffer == NULL) {
-        free(task);
-        return NULL;
-    }
-
-    task->buffer[0] = identifier;
-    task->buffer[1] = '\0';
     return task;
 }
 

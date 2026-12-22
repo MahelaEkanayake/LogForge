@@ -36,18 +36,11 @@ typedef struct {
  */
 static log_task_t *make_test_task(void)
 {
-    log_task_t *task = calloc(1, sizeof(*task));
-    if (task == NULL) {
+    log_task_t *task = NULL;
+    if (create_raw_log_task_with_status("", &task) != LOG_TASK_OK) {
         return NULL;
     }
 
-    task->buffer = malloc(1);
-    if (task->buffer == NULL) {
-        free(task);
-        return NULL;
-    }
-
-    task->buffer[0] = '\0';
     return task;
 }
 

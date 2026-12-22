@@ -22,8 +22,9 @@ typedef enum {
 /*
  * Creates an independently owned task containing a copy of the raw input.
  *
- * The input is copied but is not parsed. The returned task owns its buffer and
- * must eventually be released with destroy_log_task().
+ * The input is copied but is not parsed. The task structure and its trailing
+ * input buffer share one allocation. The returned task owns both and must
+ * eventually be released with destroy_log_task().
  *
  * task_out must be non-NULL and *task_out must be NULL. On failure,
  * *task_out remains NULL.
@@ -74,7 +75,7 @@ log_task_status_t create_log_task_with_status(
  */
 log_task_t *create_log_task(const char *input);
 
-/* Releases the task and all memory owned by it. Passing NULL is safe. */
+/* Releases the task and its co-allocated input buffer. Passing NULL is safe. */
 void destroy_log_task(log_task_t *task);
 
 #endif

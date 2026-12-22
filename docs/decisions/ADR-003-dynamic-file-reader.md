@@ -30,7 +30,7 @@ Output-pointer arguments must point to NULL-initialized slots. The API rejects o
 
 - `getline()` is POSIX rather than ISO C, so the implementation requires a POSIX environment and feature-test macro.
 - The reader retains a buffer large enough for its largest line until closed.
-- Each successful task currently incurs the allocations performed by `create_log_task()`.
+- Each successful task currently incurs one combined task-and-input allocation performed by `create_log_task()`.
 - One reader instance cannot be used concurrently without external synchronization.
 - The M1 task API does not distinguish malformed input from allocation failure, so the reader cannot report those causes separately.
 

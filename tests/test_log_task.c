@@ -223,33 +223,21 @@ static void test_status_failure_preserves_output(void)
 }
 
 
-static void test_status_allocation_failures(void)
+static void test_status_allocation_failure(void)
 {
-    /*
-     * create_log_task_with_status() performs two allocations:
-     *   1. The log_task_t structure.
-     *   2. The independently owned input buffer.
-     *
-     * Fail each allocation in turn and verify that no partial task
-     * is returned to the caller. ASan leak detection checks cleanup
-     * of the task structure when the second allocation fails.
-     */
-    for (size_t fail_call = 1; fail_call <= 2; ++fail_call) {
-        log_task_t *task = NULL;
+    /* Task metadata and the copied input now share one allocation. */
+    log_task_t *task = NULL;
 
-        configure_malloc_failure(fail_call);
+    configure_malloc_failure(1U);
+    log_task_status_t status =
+        create_log_task_with_status(valid_input, &task);
+    disable_malloc_failure();
 
-        log_task_status_t status =
-            create_log_task_with_status(valid_input, &task);
+    assert(status == LOG_TASK_NO_MEMORY);
+    assert(task == NULL);
+    assert(wrapped_malloc_calls == 1U);
 
-        disable_malloc_failure();
-
-        assert(status == LOG_TASK_NO_MEMORY);
-        assert(task == NULL);
-        assert(wrapped_malloc_calls == fail_call);
-    }
-
-    printf("[PASS] Task structure and input-buffer allocation failures\n");
+    puts("[PASS] Combined task-and-buffer allocation failure");
 }
 
 
@@ -278,6 +266,7 @@ static void test_raw_task_and_deferred_parsing(void)
     assert(create_raw_log_task_with_status(input, &task) == LOG_TASK_OK);
     assert(task != NULL);
     assert(task->buffer != NULL);
+    assert(task->buffer == (char *)task + sizeof(*task));
     assert(strcmp(task->buffer, input) == 0);
     assert(task->parsed == false);
     assert(task->record.timestamp == NULL);
@@ -351,7 +340,7 @@ int main(void)
     test_status_invalid_arguments();
     test_status_invalid_records();
     test_status_failure_preserves_output();
-    test_status_allocation_failures();
+    test_status_allocation_failure();
     test_legacy_allocation_failure();
     test_raw_task_and_deferred_parsing();
     test_raw_task_retains_ownership_on_parse_failure();

@@ -33,8 +33,8 @@ The current reader test executable is `tests/test_log_reader.c`.
 | RDR-12 | `log_reader_next()` receives an occupied output slot | Returns invalid argument, preserves task pointer, and does not consume a line | Implemented |
 | RDR-13 | Reader-structure `calloc()` fails in `log_reader_open()` | Returns `LOG_READER_NO_MEMORY`; output remains NULL; a later open succeeds | Implemented |
 | RDR-14 | `getline()` reports `ENOMEM` | Returns `LOG_READER_NO_MEMORY`; output remains NULL; retry can read the line | Implemented |
-| RDR-15 | Task-structure allocation fails during `log_reader_next()` | Returns `LOG_READER_NO_MEMORY`; output remains NULL | Implemented |
-| RDR-16 | Task-owned input-buffer allocation fails during `log_reader_next()` | Returns `LOG_READER_NO_MEMORY`; output remains NULL and partial task allocation is released | Implemented |
+| RDR-15 | Combined task-and-input allocation fails during `log_reader_next()` | Returns `LOG_READER_NO_MEMORY`; output remains NULL and no partial task is leaked | Implemented |
+| RDR-16 | Returned task uses one contiguous task-plus-buffer allocation | `task->buffer` points to the trailing storage and `destroy_log_task()` releases it with one `free()` | Implemented |
 
 The M1 parser and task suites are also run by the unified targets to provide regression coverage across the reader's dependencies.
 
@@ -67,7 +67,7 @@ A successful run must finish with `All sanitizer tests passed.` and must not rep
 The reader tests verify separate lifetimes for:
 
 - The reader-owned `FILE *` and `getline()` buffer.
-- Each caller-owned `log_task_t` and its copied input buffer.
+- Each caller-owned task allocation, including its co-located copied input buffer.
 
 The recovery test retains the first task while the reader consumes an invalid line and a later valid line. It then destroys each task separately and closes the reader. The output-pointer contract test verifies that calls do not overwrite an output slot that still owns a reader or task.
 

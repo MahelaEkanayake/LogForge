@@ -536,7 +536,7 @@ static void test_getline_allocation_failure(void)
 }
 
 
-static void run_reader_task_allocation_failure(size_t fail_on_call)
+static void run_reader_task_allocation_failure(void)
 {
     const char *contents =
         "2026-12-20T10:00:00Z|INFO|reader|Task allocation test\n";
@@ -551,7 +551,7 @@ static void run_reader_task_allocation_failure(size_t fail_on_call)
 
     log_task_t *task = NULL;
     wrapped_malloc_calls = 0;
-    fail_on_wrapped_malloc_call = fail_on_call;
+    fail_on_wrapped_malloc_call = 1U;
 
     log_reader_status_t status = log_reader_next(reader, &task);
 
@@ -560,7 +560,7 @@ static void run_reader_task_allocation_failure(size_t fail_on_call)
 
     assert(status == LOG_READER_NO_MEMORY);
     assert(task == NULL);
-    assert(wrapped_malloc_calls == fail_on_call);
+    assert(wrapped_malloc_calls == 1U);
     assert(log_reader_line_number(reader) == 1);
 
     log_reader_close(reader);
@@ -568,13 +568,12 @@ static void run_reader_task_allocation_failure(size_t fail_on_call)
 }
 
 
-static void test_task_allocation_failures_from_reader(void)
+static void test_task_allocation_failure_from_reader(void)
 {
-    /* First malloc: task structure. Second malloc: owned input buffer. */
-    run_reader_task_allocation_failure(1);
-    run_reader_task_allocation_failure(2);
+    /* The task and its owned input copy are allocated together. */
+    run_reader_task_allocation_failure();
 
-    puts("[PASS] Reader maps task and task-buffer allocation failures");
+    puts("[PASS] Reader maps combined task-and-buffer allocation failure");
 }
 
 
@@ -695,7 +694,7 @@ int main(void)
     test_output_pointer_contract();
     test_reader_structure_allocation_failure();
     test_getline_allocation_failure();
-    test_task_allocation_failures_from_reader();
+    test_task_allocation_failure_from_reader();
     test_raw_reader_defers_log_syntax_validation();
     test_raw_reader_rejects_embedded_null();
     test_invalid_reader_arguments();

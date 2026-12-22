@@ -70,7 +70,10 @@ Each `log_reader_t` owns:
 
 `getline()` may allocate or resize the buffer. The reader reuses that buffer on subsequent reads and releases it in `log_reader_close()`.
 
-Both reader modes copy the line into a separate task-owned buffer before returning. Thus, a later `getline()` call can reuse the reader buffer without invalidating a previously returned task.
+Both reader modes copy the line into a trailing task-owned buffer before
+returning. The task metadata and copied input share one allocation. Thus, a
+later `getline()` call can reuse the reader buffer without invalidating a
+previously returned task.
 
 `log_reader_next()` calls `create_log_task_with_status()` and preserves the existing behaviour: malformed log syntax returns `LOG_READER_INVALID_RECORD`.
 
@@ -83,7 +86,7 @@ Ownership rules:
 | File stream | Reader | `log_reader_close()` / `fclose()` |
 | `getline()` buffer | Reader | `log_reader_close()` / `free()` |
 | Reader structure | Caller owns the returned reader | `log_reader_close()` |
-| Parsed or raw returned task structure and task buffer | Caller | `destroy_log_task()` |
+| Parsed or raw task plus its co-allocated input buffer | Caller | `destroy_log_task()` |
 
 Closing a reader does not destroy tasks already returned to the caller. Every successful task returned by `log_reader_next()` must be destroyed separately.
 
@@ -96,7 +99,7 @@ Closing a reader does not destroy tasks already returned to the caller. Every su
 | `LOG_READER_OK` | A task was created successfully. For `log_reader_next_raw()`, syntax may still be invalid. | Yes |
 | `LOG_READER_EOF` | The stream reached end of file. | No |
 | `LOG_READER_INVALID_ARGUMENT` | Invalid reader/output arguments or an occupied output slot. | No |
-| `LOG_READER_NO_MEMORY` | Reader allocation, `getline()` buffer allocation, or task/task-buffer allocation failed. | Depends on the failure point: open-time allocation consumes no line; `getline()` failure may not produce a complete line; task allocation failure happens after a line was read. |
+| `LOG_READER_NO_MEMORY` | Reader allocation, `getline()` buffer allocation, or combined task-and-buffer allocation failed. | Depends on the failure point: open-time allocation consumes no line; `getline()` failure may not produce a complete line; task allocation failure happens after a line was read. |
 | `LOG_READER_IO_ERROR` | The stream reported a read error or an otherwise unclassified read failure. | Not necessarily. |
 | `LOG_READER_INVALID_RECORD` | With `log_reader_next()`, the record was malformed or contained an embedded null byte. With `log_reader_next_raw()`, this status is used for embedded null bytes; malformed syntax is deferred. | Yes |
 
@@ -110,7 +113,9 @@ At EOF, `log_reader_next()` returns `LOG_READER_EOF`. Repeated calls after EOF c
 
 `log_reader_open()` validates its arguments, allocates a zero-initialized reader with `calloc()`, and opens the file. If the reader allocation fails, it returns `LOG_READER_NO_MEMORY` without changing the caller's output pointer. If opening fails, it releases the allocated reader and returns `LOG_READER_OPEN_FAILED`.
 
-`log_reader_next()` sets `errno` to zero before calling `getline()`. On a `-1` result, it first checks for `ENOMEM`, then the stream error indicator, then the EOF indicator. This distinguishes a `getline()` buffer allocation failure from normal EOF and stream errors. After a line is read, task construction can also return `LOG_TASK_NO_MEMORY`; the reader maps that status to `LOG_READER_NO_MEMORY` and leaves `task_out` unchanged.
+`log_reader_next()` sets `errno` to zero before calling `getline()`. On a `-1` result, it first checks for `ENOMEM`, then the stream error indicator, then the EOF indicator. This distinguishes a `getline()` buffer allocation failure from normal EOF and stream errors. After a line is read, the combined task-and-buffer allocation can also fail
+with `LOG_TASK_NO_MEMORY`; the reader maps that status to
+`LOG_READER_NO_MEMORY` and leaves `task_out` unchanged.
 
 A malformed record is consumed and reported, but does not permanently stop the reader. The caller may call `log_reader_next()` again to request the following line.
 
@@ -124,7 +129,7 @@ The parallel architecture uses one producer/reader and transfers independently o
 
 ## 8. Complexity and limitations
 
-For a line of `n` bytes, reading and embedded-null validation are O(n); task creation copies the line in O(n), and parsed-task creation additionally parses it in O(n). The reader retains a reusable buffer sized for the largest line it has encountered until it is closed. Each successful task separately allocates its task object and copied input buffer.
+For a line of `n` bytes, reading and embedded-null validation are O(n); task creation copies the line in O(n), and parsed-task creation additionally parses it in O(n). The reader retains a reusable buffer sized for the largest line it has encountered until it is closed. Each successful task allocates one block containing its task object and copied input buffer.
 
 Current limitations:
 

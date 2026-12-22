@@ -1732,20 +1732,20 @@ static void test_sequential_task_allocation_failure(size_t fail_on_call)
 
     assert(wrapped_malloc_calls == fail_on_call);
     assert(status == LOG_PROCESSOR_NO_MEMORY);
-    assert(result.lines_read == (fail_on_call <= 3 ? 1U : 2U));
-    assert(result.records_accepted == (fail_on_call <= 2 ? 0U : 1U));
-    assert(result.records_processed == (fail_on_call <= 2 ? 0U : 1U));
+    assert(result.lines_read == (fail_on_call <= 2U ? 1U : 2U));
+    assert(result.records_accepted == (fail_on_call == 1U ? 0U : 1U));
+    assert(result.records_processed == (fail_on_call == 1U ? 0U : 1U));
     assert(result.invalid_records == 0);
     assert_aggregate_severity_counts(
         &result.aggregate_stats,
-        fail_on_call <= 3 ? 0U : 1U,
+        fail_on_call <= 2U ? 0U : 1U,
         0,
-        fail_on_call <= 3 ? 0U : 1U,
+        fail_on_call <= 2U ? 0U : 1U,
         0,
         0
     );
-    assert(result.service_stats.count == (fail_on_call <= 3 ? 0U : 1U));
-    assert(capture.callback_count == (fail_on_call <= 2 ? 0U : 1U));
+    assert(result.service_stats.count == (fail_on_call <= 2U ? 0U : 1U));
+    assert(capture.callback_count == (fail_on_call == 1U ? 0U : 1U));
 
     assert(unlink(path) == 0);
 
@@ -1806,8 +1806,9 @@ static void test_parallel_initialization_allocation_failure(
 
 
 /*
- * Fail allocation of the second record after the first record has been
- * accepted. Parallel cleanup must drain the accepted task before returning.
+ * Fail the combined allocation for the second record after the first record
+ * has been accepted. Parallel cleanup must drain the accepted task before
+ * returning.
  */
 static void test_parallel_task_allocation_failure_drains_accepted_work(
     size_t fail_on_call
@@ -1979,14 +1980,12 @@ int main(void)
     test_sequential_task_allocation_failure(1);
     test_sequential_task_allocation_failure(2);
     test_sequential_task_allocation_failure(3);
-    test_sequential_task_allocation_failure(4);
 
     for (size_t fail_call = 1; fail_call <= 8; ++fail_call) {
         test_parallel_initialization_allocation_failure(fail_call);
     }
 
-    test_parallel_task_allocation_failure_drains_accepted_work(3);
-    test_parallel_task_allocation_failure_drains_accepted_work(4);
+    test_parallel_task_allocation_failure_drains_accepted_work(2);
 
     puts("[PASS] Sequential processor maps task allocation failures and preserves partial results");
     puts("[PASS] Parallel processor cleans up all initialization allocation failures");

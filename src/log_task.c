@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,22 +20,21 @@ log_task_status_t create_raw_log_task_with_status(
         return LOG_TASK_INVALID_ARGUMENT;
     }
 
-    log_task_t *task = malloc(sizeof(*task));
+    size_t input_length = strlen(input);
+
+    /* Reserve one block for the task structure and its trailing input copy. */
+    if (input_length > SIZE_MAX - sizeof(log_task_t) - 1U) {
+        return LOG_TASK_NO_MEMORY;
+    }
+
+    log_task_t *task = malloc(sizeof(*task) + input_length + 1U);
     if (task == NULL) {
         return LOG_TASK_NO_MEMORY;
     }
 
-    task->buffer = NULL;
+    task->buffer = (char *)task + sizeof(*task);
     task->record = (log_record_t){0};
     task->parsed = false;
-
-    size_t input_length = strlen(input);
-    task->buffer = malloc(input_length + 1U);
-
-    if (task->buffer == NULL) {
-        destroy_log_task(task);
-        return LOG_TASK_NO_MEMORY;
-    }
 
     memcpy(task->buffer, input, input_length + 1U);
     *task_out = task;
@@ -108,6 +108,6 @@ void destroy_log_task(log_task_t *task)
         return;
     }
 
-    free(task->buffer);
+    /* The input buffer is stored in the same allocation as the task. */
     free(task);
 }

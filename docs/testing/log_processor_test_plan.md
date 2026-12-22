@@ -73,9 +73,10 @@ the join operation reports one one-shot failure and a later join succeeds.
 
 - Fail the sequential reader-object `calloc()` and verify the processor returns
   `LOG_PROCESSOR_NO_MEMORY` with a zeroed result.
-- Fail each task allocation stage while processing sequential input:
-  task structure and task-owned input buffer. Repeat after one record has been
-  processed to verify partial-result accounting is preserved.
+- Fail the combined task-and-input allocation while processing sequential
+  input. Also fail the first service-name allocation after a callback and the
+  next task allocation after one record has been processed, verifying that
+  partial-result accounting is preserved.
 - Fail each parallel initialization allocation in order: reader object,
   worker-pool object, worker thread array, worker argument array, worker join
   state array, task-queue object, task-queue buffer, and per-worker statistics array.

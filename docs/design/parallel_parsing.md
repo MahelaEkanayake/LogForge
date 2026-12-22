@@ -14,7 +14,7 @@ existing sequential and parsed-task parallel APIs.
 ```text
 Single producer
     -> getline()
-    -> allocate task and owned buffer
+    -> allocate one task block with trailing owned buffer
     -> copy line
     -> parse_log_line()
     -> submit parsed task
@@ -30,7 +30,7 @@ already populated.
 ```text
 Single producer
     -> getline()
-    -> allocate raw task and owned buffer
+    -> allocate one raw-task block with trailing owned buffer
     -> copy line
     -> submit raw task batch
        -> worker 0: parse -> callback -> worker-local statistics
