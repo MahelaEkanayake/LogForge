@@ -178,3 +178,11 @@ extracting the updated archive.
 - Service error-ranking API behaviour is covered by the [M6.4 service ranking test plan](service_ranking_test_plan.md); CLI rendering is covered by the [CLI integration test plan](cli_test_plan.md).
 - JSON output remains future feature work; systematic benchmark tooling is
   tracked under M8.
+
+
+## Reusable task-pool processor
+
+The pooled worker-parsed entry point has a dedicated integration test plan in
+[task_pool_processor_test_plan.md](task_pool_processor_test_plan.md). It
+compares pooled results with sequential processing and runs under normal,
+ASan/UBSan and ThreadSanitizer targets.

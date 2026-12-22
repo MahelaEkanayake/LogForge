@@ -197,4 +197,31 @@ log_processor_status_t log_processor_run_parallel_batched_parsing(
     log_processor_result_t *result_out
 );
 
+/*
+ * Processes raw log lines using worker-side parsing and a bounded reusable
+ * task pool. The producer borrows each line from the reader, copies it into
+ * an acquired pool slot, and submits task batches. Workers parse and process
+ * tasks, then return completed batches to the pool through the worker-pool
+ * release callback.
+ *
+ * task_pool_capacity is the number of reusable task slots and must be at
+ * least batch_size. A capacity equal to batch_size is valid but may reduce
+ * overlap between producer and workers; larger capacities allow more
+ * in-flight work. queue_capacity and batch_size retain the constraints of
+ * log_processor_run_parallel_batched_parsing().
+ *
+ * Counter semantics, callback lifetime, partial-result behaviour and
+ * statistics ownership match log_processor_run_parallel_batched_parsing().
+ */
+log_processor_status_t log_processor_run_parallel_batched_parsing_with_task_pool(
+    const char *path,
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
+    size_t task_pool_capacity,
+    log_processor_callback_fn process_fn,
+    void *context,
+    log_processor_result_t *result_out
+);
+
 #endif /* LOGFORGE_LOG_PROCESSOR_H */

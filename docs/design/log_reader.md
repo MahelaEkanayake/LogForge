@@ -137,3 +137,13 @@ Current limitations:
 - The reader does not impose a maximum line length; memory availability bounds the practical maximum.
 - The reader does not expose detailed `errno` values or file-close errors.
 - The reader is a component API and is not yet wired into `src/main.c`.
+
+
+## Borrowed line access
+
+`log_reader_next_line()` exposes the reader's current line buffer without
+constructing a `log_task_t`. The returned pointer is borrowed and becomes
+invalid or changes on the next reader call. This lets a caller copy the line
+into an independently managed reusable task slot before advancing the reader.
+The function retains line counting, line-ending normalization, embedded-NUL
+rejection, EOF and I/O error semantics of the task-producing reader APIs.

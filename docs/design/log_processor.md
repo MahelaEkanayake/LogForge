@@ -241,3 +241,15 @@ batch-enabled processor entry point while retaining the original sequential
 and single-task parallel APIs. Benchmarking batch sizes is the next M8 task;
 no performance improvement is claimed until those measurements are complete.
 JSON output remains future work.
+
+
+## Reusable task-pool mode
+
+`log_processor_run_parallel_batched_parsing_with_task_pool()` adds a pooled
+variant of worker-side parsing. It reads borrowed lines, copies them into
+reusable task slots, submits task batches, and returns completed batches to
+the pool using the worker pool's custom release callback. The task-pool
+capacity must be at least the batch size. Existing processor APIs preserve
+their established task-allocation paths. See
+[task-pool processor integration](task_pool_processor.md) for ownership and
+backpressure details.

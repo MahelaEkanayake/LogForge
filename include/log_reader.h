@@ -37,6 +37,21 @@ log_reader_status_t log_reader_open(
 );
 
 /*
+ * Reads the next input line without constructing a task.
+ *
+ * line_out must point to a NULL pointer. On success, it receives a borrowed
+ * pointer to the reader's internal line buffer. The pointer remains valid
+ * only until the next log_reader_next_line(), log_reader_next(), or
+ * log_reader_next_raw() call on this reader. LF/CRLF is removed and embedded
+ * NUL bytes are rejected as invalid records. This API lets callers copy the
+ * line into externally managed storage such as a reusable task pool.
+ */
+log_reader_status_t log_reader_next_line(
+    log_reader_t *reader,
+    const char **line_out
+);
+
+/*
  * Reads the next line and attempts to create a log task.
  *
  * task_out must point to NULL.

@@ -115,7 +115,18 @@ validation during release. Membership lookup is currently linear in pool
 capacity, which is acceptable for the small bounded capacities used in the
 initial design but must be measured before larger capacities are adopted.
 
-This component is not yet integrated with the processor. No end-to-end
-performance improvement is claimed at M8.5.8.5. Later milestones will compare
-its allocation behaviour and throughput with single-allocation tasks before
-changing worker-pool ownership or processor APIs.
+At the standalone M8.5.8.5 stage, no end-to-end performance improvement was
+claimed. M8.5.8.7 subsequently integrated the pool through a separate
+worker-parsed processor API while preserving the existing processor entry
+points. Throughput and allocation behaviour still require a dedicated
+benchmark comparison; correctness tests do not establish a speedup.
+
+
+## Processor integration
+
+The reusable task pool is integrated with the worker-parsed processor through
+`log_processor_run_parallel_batched_parsing_with_task_pool()`. The producer
+uses the reader's borrowed-line API and copies each line into a reusable slot.
+Workers parse/process tasks and return completed batches through the custom
+worker-pool release callback. See
+[task_pool_processor.md](task_pool_processor.md).

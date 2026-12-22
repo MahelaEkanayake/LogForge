@@ -25,9 +25,9 @@ BENCHMARK_QUEUE_CAPACITY ?= 64
 BENCHMARK_ITERATIONS ?= 5
 BENCHMARK_BATCH_RESULTS ?= benchmarks/results/m8_5_5_batch_scaling.csv
 BENCHMARK_PARSING_RESULTS ?= benchmarks/results/m8_5_7_3_parsing_location.csv
-PROCESSOR_SOURCES = src/log_parser.c src/log_task.c src/log_reader.c \
-                    src/task_queue.c src/worker_pool.c src/log_stats.c \
-                    src/log_processor.c
+PROCESSOR_SOURCES = src/log_parser.c src/log_task.c src/log_task_pool.c \
+                    src/log_reader.c src/task_queue.c src/worker_pool.c \
+                    src/log_stats.c src/log_processor.c
 
 TEST_CFLAGS = $(CFLAGS) -Werror -UNDEBUG
 SANITIZER_FLAGS = -O1 -fsanitize=address,undefined \
@@ -48,6 +48,7 @@ TEST_BINARIES = \
     $(TEST_DIR)/test_log_processor \
     $(TEST_DIR)/test_log_processor_batched \
     $(TEST_DIR)/test_log_processor_parallel_parsing \
+    $(TEST_DIR)/test_log_processor_task_pool \
     $(TEST_DIR)/test_log_stats \
     $(TEST_DIR)/test_log_service_table \
     $(TEST_DIR)/test_high_cardinality
@@ -66,6 +67,7 @@ SANITIZER_BINARIES = \
     $(TEST_DIR)/test_log_processor_san \
     $(TEST_DIR)/test_log_processor_batched_san \
     $(TEST_DIR)/test_log_processor_parallel_parsing_san \
+    $(TEST_DIR)/test_log_processor_task_pool_san \
     $(TEST_DIR)/test_log_stats_san \
     $(TEST_DIR)/test_log_service_table_san \
     $(TEST_DIR)/test_high_cardinality_san
@@ -80,6 +82,7 @@ TSAN_BINARIES = \
     $(TEST_DIR)/test_log_processor_tsan \
     $(TEST_DIR)/test_log_processor_batched_tsan \
     $(TEST_DIR)/test_log_processor_parallel_parsing_tsan \
+    $(TEST_DIR)/test_log_processor_task_pool_tsan \
     $(TEST_DIR)/test_high_cardinality_tsan
 
 .PHONY: all clean test test-cli test-stats test-cardinality test-sanitize test-tsan test-benchmark-generator benchmark benchmark-batch benchmark-parsing
@@ -127,7 +130,7 @@ $(TEST_DIR)/test_worker_pool_batch: src/log_parser.c src/log_task.c src/task_que
 $(TEST_DIR)/test_worker_pool_release: src/log_parser.c src/log_task.c src/log_task_pool.c src/task_queue.c src/worker_pool.c tests/test_worker_pool_release.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
-$(TEST_DIR)/test_log_processor: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
+$(TEST_DIR)/test_log_processor: src/log_parser.c src/log_task.c src/log_task_pool.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
 $(TEST_DIR)/test_log_processor_batched: $(PROCESSOR_SOURCES) tests/test_log_processor_batched.c $(HEADERS) | $(TEST_DIR)
@@ -135,6 +138,9 @@ $(TEST_DIR)/test_log_processor_batched: $(PROCESSOR_SOURCES) tests/test_log_proc
 
 $(TEST_DIR)/test_log_processor_parallel_parsing: $(PROCESSOR_SOURCES) tests/test_log_processor_parallel_parsing.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=parse_log_line -o $@
+
+$(TEST_DIR)/test_log_processor_task_pool: $(PROCESSOR_SOURCES) tests/test_log_processor_task_pool.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=realloc -o $@
 
 $(TEST_DIR)/test_high_cardinality: $(PROCESSOR_SOURCES) tests/test_high_cardinality.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
@@ -177,7 +183,7 @@ $(TEST_DIR)/test_worker_pool_batch_san: src/log_parser.c src/log_task.c src/task
 $(TEST_DIR)/test_worker_pool_release_san: src/log_parser.c src/log_task.c src/log_task_pool.c src/task_queue.c src/worker_pool.c tests/test_worker_pool_release.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
-$(TEST_DIR)/test_log_processor_san: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
+$(TEST_DIR)/test_log_processor_san: src/log_parser.c src/log_task.c src/log_task_pool.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
 $(TEST_DIR)/test_log_processor_batched_san: $(PROCESSOR_SOURCES) tests/test_log_processor_batched.c $(HEADERS) | $(TEST_DIR)
@@ -185,6 +191,9 @@ $(TEST_DIR)/test_log_processor_batched_san: $(PROCESSOR_SOURCES) tests/test_log_
 
 $(TEST_DIR)/test_log_processor_parallel_parsing_san: $(PROCESSOR_SOURCES) tests/test_log_processor_parallel_parsing.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=parse_log_line -o $@
+
+$(TEST_DIR)/test_log_processor_task_pool_san: $(PROCESSOR_SOURCES) tests/test_log_processor_task_pool.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=realloc -o $@
 
 $(TEST_DIR)/test_high_cardinality_san: $(PROCESSOR_SOURCES) tests/test_high_cardinality.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
@@ -214,7 +223,7 @@ $(TEST_DIR)/test_worker_pool_batch_tsan: src/log_parser.c src/log_task.c src/tas
 $(TEST_DIR)/test_worker_pool_release_tsan: src/log_parser.c src/log_task.c src/log_task_pool.c src/task_queue.c src/worker_pool.c tests/test_worker_pool_release.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
-$(TEST_DIR)/test_log_processor_tsan: src/log_parser.c src/log_task.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
+$(TEST_DIR)/test_log_processor_tsan: src/log_parser.c src/log_task.c src/log_task_pool.c src/log_reader.c src/task_queue.c src/worker_pool.c src/log_stats.c src/log_processor.c tests/test_log_processor.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=getline -Wl,--wrap=task_queue_push -Wl,--wrap=destroy_log_task -Wl,--wrap=task_queue_pop -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
 $(TEST_DIR)/test_log_processor_batched_tsan: $(PROCESSOR_SOURCES) tests/test_log_processor_batched.c $(HEADERS) | $(TEST_DIR)
@@ -222,6 +231,9 @@ $(TEST_DIR)/test_log_processor_batched_tsan: $(PROCESSOR_SOURCES) tests/test_log
 
 $(TEST_DIR)/test_log_processor_parallel_parsing_tsan: $(PROCESSOR_SOURCES) tests/test_log_processor_parallel_parsing.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=parse_log_line -o $@
+
+$(TEST_DIR)/test_log_processor_task_pool_tsan: $(PROCESSOR_SOURCES) tests/test_log_processor_task_pool.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=realloc -o $@
 
 $(TEST_DIR)/test_high_cardinality_tsan: $(PROCESSOR_SOURCES) tests/test_high_cardinality.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
@@ -265,6 +277,9 @@ test: $(TARGET) $(TEST_BINARIES) test-benchmark-generator
 	@echo
 	@echo "========== WORKER-SIDE PARSING TESTS =========="
 	@./$(TEST_DIR)/test_log_processor_parallel_parsing
+	@echo
+	@echo "========== REUSABLE TASK-POOL PROCESSOR TESTS =========="
+	@./$(TEST_DIR)/test_log_processor_task_pool
 	@echo
 	@echo "========== LOG STATISTICS TESTS =========="
 	@./$(TEST_DIR)/test_log_stats
@@ -342,6 +357,9 @@ test-sanitize: $(SANITIZER_BINARIES) $(SANITIZED_TARGET)
 	@echo "========== WORKER-SIDE PARSING SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_processor_parallel_parsing_san
 	@echo
+	@echo "========== REUSABLE TASK-POOL PROCESSOR SANITIZER TESTS =========="
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_processor_task_pool_san
+	@echo
 	@echo "========== LOG STATISTICS SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_stats_san
 	@echo
@@ -383,6 +401,9 @@ test-tsan: $(TSAN_BINARIES) $(TSAN_TARGET)
 	@echo
 	@echo "========== WORKER-SIDE PARSING THREADSANITIZER TESTS =========="
 	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_log_processor_parallel_parsing_tsan
+	@echo
+	@echo "========== REUSABLE TASK-POOL PROCESSOR THREADSANITIZER TESTS =========="
+	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_log_processor_task_pool_tsan
 	@echo
 	@echo "========== HIGH-CARDINALITY PROCESSOR THREADSANITIZER TESTS =========="
 	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_high_cardinality_tsan

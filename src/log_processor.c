@@ -7,6 +7,7 @@
 #include "log_processor.h"
 #include "log_reader.h"
 #include "log_task.h"
+#include "log_task_pool.h"
 #include "worker_pool.h"
 
 
@@ -20,6 +21,7 @@ typedef struct {
     log_processor_callback_fn process_fn;
     void *user_context;
     log_worker_stats_t *worker_stats;
+    log_task_pool_t *task_pool;
     size_t worker_count;
     atomic_size_t records_processed;
     atomic_size_t records_accepted;
@@ -70,6 +72,85 @@ static log_processor_status_t map_worker_pool_status(
     }
 }
 
+
+/* Convert reusable task-pool errors into processor errors. */
+static log_processor_status_t map_task_pool_status(log_task_pool_status_t status)
+{
+    switch (status) {
+        case LOG_TASK_POOL_OK:
+            return LOG_PROCESSOR_OK;
+        case LOG_TASK_POOL_INVALID_ARGUMENT:
+            return LOG_PROCESSOR_INVALID_ARGUMENT;
+        case LOG_TASK_POOL_NO_MEMORY:
+            return LOG_PROCESSOR_NO_MEMORY;
+        case LOG_TASK_POOL_BUSY:
+        case LOG_TASK_POOL_SYNC_ERROR:
+        default:
+            return LOG_PROCESSOR_WORKER_POOL_ERROR;
+    }
+}
+
+/*
+ * Custom worker-pool release adapter. A successful return transfers every
+ * task back to the reusable pool; a failure preserves the complete batch.
+ */
+static worker_pool_status_t release_task_batch_to_pool(
+    log_task_t *const *tasks,
+    size_t task_count,
+    void *context
+)
+{
+    parallel_processor_context_t *processor_context = context;
+
+    if (processor_context == NULL || processor_context->task_pool == NULL) {
+        return WORKER_POOL_INVALID_ARGUMENT;
+    }
+
+    log_task_pool_status_t status = log_task_pool_release_batch(
+        processor_context->task_pool,
+        tasks,
+        task_count
+    );
+
+    switch (status) {
+        case LOG_TASK_POOL_OK:
+            return WORKER_POOL_OK;
+        case LOG_TASK_POOL_INVALID_ARGUMENT:
+            return WORKER_POOL_INVALID_ARGUMENT;
+        case LOG_TASK_POOL_NO_MEMORY:
+            return WORKER_POOL_NO_MEMORY;
+        case LOG_TASK_POOL_BUSY:
+        case LOG_TASK_POOL_SYNC_ERROR:
+        default:
+            return WORKER_POOL_RELEASE_ERROR;
+    }
+}
+
+/*
+ * Producer-owned tasks must also be returned, not destroyed, when submission
+ * fails. The pool's release API is all-or-nothing; retry a transient
+ * synchronization failure and fail fast rather than lose ownership.
+ */
+static void release_producer_tasks_or_abort(
+    log_task_pool_t *task_pool,
+    log_task_t *const *tasks,
+    size_t task_count
+)
+{
+    for (size_t attempt = 0U; attempt < 2U;
+         ++attempt) {
+        if (log_task_pool_release_batch(task_pool, tasks, task_count) ==
+            LOG_TASK_POOL_OK) {
+            return;
+        }
+    }
+
+    fprintf(
+        stderr,
+        "LogForge: unable to return producer-owned tasks to the task pool.\n"
+    );
+    abort();
+}
 
 /* Statistics errors are distinct from reader and worker-pool failures. */
 static log_processor_status_t map_stats_status(log_stats_status_t status)
@@ -132,7 +213,7 @@ static worker_pool_status_t shutdown_and_destroy_pool(
     worker_pool_status_t shutdown_status = WORKER_POOL_SYNC_ERROR;
 
     for (size_t attempt = 0;
-         attempt < LOG_PROCESSOR_POOL_CLEANUP_ATTEMPTS;
+         attempt < 2U;
          ++attempt) {
 
         shutdown_status = worker_pool_shutdown(*pool_in_out);
@@ -372,6 +453,7 @@ static log_processor_status_t submit_pending_batch(
     log_task_t **tasks,
     size_t task_count,
     bool count_accepted_on_submit,
+    log_task_pool_t *task_pool,
     log_processor_result_t *result_out
 )
 {
@@ -401,9 +483,20 @@ static log_processor_status_t submit_pending_batch(
         offset += submitted_count;
 
         if (pool_status != WORKER_POOL_OK || submitted_count == 0U) {
-            for (size_t i = offset; i < task_count; i++) {
-                destroy_log_task(tasks[i]);
-                tasks[i] = NULL;
+            if (task_pool != NULL && offset < task_count) {
+                release_producer_tasks_or_abort(
+                    task_pool,
+                    &tasks[offset],
+                    task_count - offset
+                );
+                for (size_t i = offset; i < task_count; i++) {
+                    tasks[i] = NULL;
+                }
+            } else {
+                for (size_t i = offset; i < task_count; i++) {
+                    destroy_log_task(tasks[i]);
+                    tasks[i] = NULL;
+                }
             }
 
             if (pool_status == WORKER_POOL_OK) {
@@ -429,6 +522,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
     size_t batch_size,
     bool batch_enabled,
     bool parse_on_worker,
+    bool use_task_pool,
+    size_t task_pool_capacity,
     log_processor_callback_fn process_fn,
     void *context,
     log_processor_result_t *result_out
@@ -444,6 +539,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
         worker_count == 0 || queue_capacity == 0 ||
         process_fn == NULL ||
         (parse_on_worker && !batch_enabled) ||
+        (use_task_pool && (!parse_on_worker || !batch_enabled ||
+                           task_pool_capacity < batch_size)) ||
         (batch_enabled &&
          (batch_size == 0U || batch_size > queue_capacity))) {
         return LOG_PROCESSOR_INVALID_ARGUMENT;
@@ -459,6 +556,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
         .process_fn = process_fn,
         .user_context = context,
         .worker_stats = NULL,
+        .task_pool = NULL,
         .worker_count = worker_count
     };
 
@@ -480,6 +578,20 @@ static log_processor_status_t log_processor_run_parallel_internal(
         return map_reader_open_status(reader_status);
     }
 
+    log_task_pool_t *task_pool = NULL;
+
+    if (use_task_pool) {
+        log_task_pool_status_t task_pool_status = log_task_pool_create(
+            task_pool_capacity,
+            &task_pool
+        );
+        if (task_pool_status != LOG_TASK_POOL_OK) {
+            log_reader_close(reader);
+            return map_task_pool_status(task_pool_status);
+        }
+        processor_context.task_pool = task_pool;
+    }
+
     /*
      * Allocate the producer's pointer array only for the batch-enabled path.
      * Keeping this out of the legacy path preserves its allocation sequence
@@ -492,6 +604,9 @@ static log_processor_status_t log_processor_run_parallel_internal(
 
         if (task_batch == NULL) {
             log_reader_close(reader);
+            if (task_pool != NULL) {
+                (void)log_task_pool_destroy(task_pool);
+            }
             return LOG_PROCESSOR_NO_MEMORY;
         }
     }
@@ -503,7 +618,17 @@ static log_processor_status_t log_processor_run_parallel_internal(
 
     worker_pool_status_t pool_status;
 
-    if (batch_enabled) {
+    if (use_task_pool) {
+        pool_status = worker_pool_create_with_batch_size_and_release(
+            worker_count,
+            queue_capacity,
+            batch_size,
+            parse_and_process_raw_task_on_worker,
+            release_task_batch_to_pool,
+            &processor_context,
+            &pool
+        );
+    } else if (batch_enabled) {
         pool_status = worker_pool_create_with_batch_size(
             worker_count,
             queue_capacity,
@@ -527,6 +652,9 @@ static log_processor_status_t log_processor_run_parallel_internal(
     if (pool_status != WORKER_POOL_OK) {
         free(task_batch);
         log_reader_close(reader);
+        if (task_pool != NULL) {
+            (void)log_task_pool_destroy(task_pool);
+        }
         return map_worker_pool_status(pool_status);
     }
 
@@ -546,6 +674,11 @@ static log_processor_status_t log_processor_run_parallel_internal(
 
         worker_pool_status_t cleanup_status =
             shutdown_and_destroy_pool(&pool);
+
+        if (task_pool != NULL &&
+            log_task_pool_destroy(task_pool) != LOG_TASK_POOL_OK) {
+            return LOG_PROCESSOR_WORKER_POOL_ERROR;
+        }
 
         if (cleanup_status != WORKER_POOL_OK) {
             return LOG_PROCESSOR_WORKER_POOL_ERROR;
@@ -573,6 +706,11 @@ static log_processor_status_t log_processor_run_parallel_internal(
         );
         free(processor_context.worker_stats);
         processor_context.worker_stats = NULL;
+
+        if (task_pool != NULL &&
+            log_task_pool_destroy(task_pool) != LOG_TASK_POOL_OK) {
+            return LOG_PROCESSOR_WORKER_POOL_ERROR;
+        }
 
         if (cleanup_status != WORKER_POOL_OK) {
             return LOG_PROCESSOR_WORKER_POOL_ERROR;
@@ -645,6 +783,164 @@ static log_processor_status_t log_processor_run_parallel_internal(
                     goto processing_finished;
             }
         }
+    } else if (use_task_pool) {
+        size_t pending_count = 0U;
+
+        for (;;) {
+            const char *line = NULL;
+            reader_status = log_reader_next_line(reader, &line);
+            result_out->lines_read = log_reader_line_number(reader);
+
+            switch (reader_status) {
+                case LOG_READER_OK: {
+                    if (line == NULL) {
+                        if (pending_count > 0U) {
+                            (void)submit_pending_batch(
+                                pool, task_batch, pending_count, false,
+                                task_pool, result_out
+                            );
+                            pending_count = 0U;
+                        }
+                        processing_status = LOG_PROCESSOR_READER_ERROR;
+                        goto processing_finished;
+                    }
+
+                    log_task_t *acquired_tasks[1] = {NULL};
+                    size_t acquired_count = 0U;
+                    log_task_pool_status_t task_pool_status =
+                        log_task_pool_acquire_batch(
+                            task_pool,
+                            1U,
+                            acquired_tasks,
+                            &acquired_count
+                        );
+
+                    if (task_pool_status != LOG_TASK_POOL_OK ||
+                        acquired_count != 1U || acquired_tasks[0] == NULL) {
+                        if (pending_count > 0U) {
+                            (void)submit_pending_batch(
+                                pool, task_batch, pending_count, false,
+                                task_pool, result_out
+                            );
+                            pending_count = 0U;
+                        }
+                        processing_status = task_pool_status == LOG_TASK_POOL_OK
+                            ? LOG_PROCESSOR_WORKER_POOL_ERROR
+                            : map_task_pool_status(task_pool_status);
+                        goto processing_finished;
+                    }
+
+                    log_task_t *task = acquired_tasks[0];
+                    task_pool_status = log_task_pool_set_input(
+                        task_pool,
+                        task,
+                        line
+                    );
+
+                    if (task_pool_status != LOG_TASK_POOL_OK) {
+                        release_producer_tasks_or_abort(
+                            task_pool,
+                            acquired_tasks,
+                            1U
+                        );
+                        if (pending_count > 0U) {
+                            (void)submit_pending_batch(
+                                pool, task_batch, pending_count, false,
+                                task_pool, result_out
+                            );
+                            pending_count = 0U;
+                        }
+                        processing_status = map_task_pool_status(task_pool_status);
+                        goto processing_finished;
+                    }
+
+                    task_batch[pending_count++] = task;
+
+                    if (pending_count == batch_size) {
+                        processing_status = submit_pending_batch(
+                            pool,
+                            task_batch,
+                            pending_count,
+                            false,
+                            task_pool,
+                            result_out
+                        );
+                        pending_count = 0U;
+                        if (processing_status != LOG_PROCESSOR_OK) {
+                            goto processing_finished;
+                        }
+                    }
+                    break;
+                }
+
+                case LOG_READER_INVALID_RECORD:
+                    atomic_fetch_add_explicit(
+                        &processor_context.invalid_records,
+                        1U,
+                        memory_order_relaxed
+                    );
+                    break;
+
+                case LOG_READER_EOF:
+                    if (pending_count > 0U) {
+                        processing_status = submit_pending_batch(
+                            pool,
+                            task_batch,
+                            pending_count,
+                            false,
+                            task_pool,
+                            result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    goto processing_finished;
+
+                case LOG_READER_NO_MEMORY:
+                    if (pending_count > 0U) {
+                        (void)submit_pending_batch(
+                            pool,
+                            task_batch,
+                            pending_count,
+                            false,
+                            task_pool,
+                            result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    processing_status = LOG_PROCESSOR_NO_MEMORY;
+                    goto processing_finished;
+
+                case LOG_READER_IO_ERROR:
+                    if (pending_count > 0U) {
+                        (void)submit_pending_batch(
+                            pool,
+                            task_batch,
+                            pending_count,
+                            false,
+                            task_pool,
+                            result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    processing_status = LOG_PROCESSOR_IO_ERROR;
+                    goto processing_finished;
+
+                default:
+                    if (pending_count > 0U) {
+                        (void)submit_pending_batch(
+                            pool,
+                            task_batch,
+                            pending_count,
+                            false,
+                            task_pool,
+                            result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    processing_status = LOG_PROCESSOR_READER_ERROR;
+                    goto processing_finished;
+            }
+        }
     } else {
         size_t pending_count = 0U;
 
@@ -662,7 +958,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
                         /* Preserve already-read work before stopping. */
                         if (pending_count > 0U) {
                             (void)submit_pending_batch(
-                                pool, task_batch, pending_count, !parse_on_worker, result_out
+                                pool, task_batch, pending_count, !parse_on_worker,
+                                use_task_pool ? task_pool : NULL, result_out
                             );
                             pending_count = 0U;
                         }
@@ -675,7 +972,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
 
                     if (pending_count == batch_size) {
                         processing_status = submit_pending_batch(
-                            pool, task_batch, pending_count, !parse_on_worker, result_out
+                            pool, task_batch, pending_count, !parse_on_worker,
+                                use_task_pool ? task_pool : NULL, result_out
                         );
                         pending_count = 0U;
 
@@ -700,7 +998,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
                 case LOG_READER_EOF:
                     if (pending_count > 0U) {
                         processing_status = submit_pending_batch(
-                            pool, task_batch, pending_count, !parse_on_worker, result_out
+                            pool, task_batch, pending_count, !parse_on_worker,
+                                use_task_pool ? task_pool : NULL, result_out
                         );
                         pending_count = 0U;
                     }
@@ -710,7 +1009,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
                     /* Submit earlier valid records, but preserve reader error. */
                     if (pending_count > 0U) {
                         (void)submit_pending_batch(
-                            pool, task_batch, pending_count, !parse_on_worker, result_out
+                            pool, task_batch, pending_count, !parse_on_worker,
+                                use_task_pool ? task_pool : NULL, result_out
                         );
                         pending_count = 0U;
                     }
@@ -720,7 +1020,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
                 case LOG_READER_IO_ERROR:
                     if (pending_count > 0U) {
                         (void)submit_pending_batch(
-                            pool, task_batch, pending_count, !parse_on_worker, result_out
+                            pool, task_batch, pending_count, !parse_on_worker,
+                                use_task_pool ? task_pool : NULL, result_out
                         );
                         pending_count = 0U;
                     }
@@ -731,7 +1032,8 @@ static log_processor_status_t log_processor_run_parallel_internal(
                     destroy_log_task(task);
                     if (pending_count > 0U) {
                         (void)submit_pending_batch(
-                            pool, task_batch, pending_count, !parse_on_worker, result_out
+                            pool, task_batch, pending_count, !parse_on_worker,
+                                use_task_pool ? task_pool : NULL, result_out
                         );
                         pending_count = 0U;
                     }
@@ -760,6 +1062,17 @@ processing_finished:
      */
     worker_pool_status_t shutdown_status =
         shutdown_and_destroy_pool(&pool);
+
+    if (task_pool != NULL) {
+        log_task_pool_status_t destroy_status =
+            log_task_pool_destroy(task_pool);
+        processor_context.task_pool = NULL;
+        task_pool = NULL;
+        if (destroy_status != LOG_TASK_POOL_OK &&
+            processing_status == LOG_PROCESSOR_OK) {
+            processing_status = map_task_pool_status(destroy_status);
+        }
+    }
 
     /*
      * Successful pool destruction proves that all created workers have
@@ -863,6 +1176,8 @@ log_processor_status_t log_processor_run_parallel(
         0U,
         false,
         false,
+        false,
+        0U,
         process_fn,
         context,
         result_out
@@ -886,6 +1201,8 @@ log_processor_status_t log_processor_run_parallel_batched(
         batch_size,
         true,
         false,
+        false,
+        0U,
         process_fn,
         context,
         result_out
@@ -909,8 +1226,37 @@ log_processor_status_t log_processor_run_parallel_batched_parsing(
         batch_size,
         true,
         true,
+        false,
+        0U,
         process_fn,
         context,
         result_out
     );
 }
+
+log_processor_status_t log_processor_run_parallel_batched_parsing_with_task_pool(
+    const char *path,
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
+    size_t task_pool_capacity,
+    log_processor_callback_fn process_fn,
+    void *context,
+    log_processor_result_t *result_out
+)
+{
+    return log_processor_run_parallel_internal(
+        path,
+        worker_count,
+        queue_capacity,
+        batch_size,
+        true,
+        true,
+        true,
+        task_pool_capacity,
+        process_fn,
+        context,
+        result_out
+    );
+}
+

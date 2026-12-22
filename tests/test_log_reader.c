@@ -682,6 +682,45 @@ static void test_raw_reader_rejects_embedded_null(void)
     puts("[PASS] Raw reader rejects embedded null bytes");
 }
 
+
+static void test_borrowed_line_reader_api(void)
+{
+    const char contents[] =
+        "2026-12-22T12:00:00Z|INFO|reader|First line\r\n"
+        "second raw line\n";
+    char path[] = "/tmp/logforge-reader-line-XXXXXX";
+
+    assert(create_temp_file(
+        path, sizeof(path), contents, sizeof(contents) - 1U
+    ) == 0);
+
+    log_reader_t *reader = NULL;
+    assert(log_reader_open(path, &reader) == LOG_READER_OK);
+
+    const char *line = NULL;
+    assert(log_reader_next_line(reader, &line) == LOG_READER_OK);
+    assert(line != NULL);
+    assert(strcmp(
+        line,
+        "2026-12-22T12:00:00Z|INFO|reader|First line"
+    ) == 0);
+
+    /* The next read reuses the reader-owned buffer. */
+    line = NULL;
+    assert(log_reader_next_line(reader, &line) == LOG_READER_OK);
+    assert(line != NULL);
+    assert(strcmp(line, "second raw line") == 0);
+
+    assert(log_reader_line_number(reader) == 2U);
+    line = NULL;
+    assert(log_reader_next_line(reader, &line) == LOG_READER_EOF);
+    assert(line == NULL);
+
+    log_reader_close(reader);
+    assert(unlink(path) == 0);
+    puts("[PASS] Borrowed line reader API and buffer lifetime");
+}
+
 int main(void)
 {
     test_open_invalid_arguments();
@@ -697,6 +736,7 @@ int main(void)
     test_task_allocation_failure_from_reader();
     test_raw_reader_defers_log_syntax_validation();
     test_raw_reader_rejects_embedded_null();
+    test_borrowed_line_reader_api();
     test_invalid_reader_arguments();
 
     printf("\nAll log reader tests passed.\n");

@@ -61,6 +61,54 @@ log_reader_status_t log_reader_open(
 }
 
 
+log_reader_status_t log_reader_next_line(
+    log_reader_t *reader,
+    const char **line_out
+)
+{
+    if (reader == NULL || line_out == NULL || *line_out != NULL) {
+        return LOG_READER_INVALID_ARGUMENT;
+    }
+
+    errno = 0;
+
+    ssize_t length = getline(
+        &reader->line_buffer,
+        &reader->buffer_capacity,
+        reader->stream
+    );
+
+    if (length == -1) {
+        if (errno == ENOMEM) {
+            return LOG_READER_NO_MEMORY;
+        }
+        if (ferror(reader->stream)) {
+            return LOG_READER_IO_ERROR;
+        }
+        if (feof(reader->stream)) {
+            return LOG_READER_EOF;
+        }
+        return LOG_READER_IO_ERROR;
+    }
+
+    reader->line_number++;
+
+    /* Inspect only bytes read from the file, excluding getline's terminator. */
+    if (memchr(reader->line_buffer, '\0', (size_t)length) != NULL) {
+        return LOG_READER_INVALID_RECORD;
+    }
+
+    if (length > 0 && reader->line_buffer[length - 1] == '\n') {
+        reader->line_buffer[--length] = '\0';
+        if (length > 0 && reader->line_buffer[length - 1] == '\r') {
+            reader->line_buffer[--length] = '\0';
+        }
+    }
+
+    *line_out = reader->line_buffer;
+    return LOG_READER_OK;
+}
+
 static log_reader_status_t log_reader_next_internal(
     log_reader_t *reader,
     log_task_t **task_out,
@@ -76,87 +124,34 @@ static log_reader_status_t log_reader_next_internal(
         return LOG_READER_INVALID_ARGUMENT;
     }
 
-    errno = 0;
-
-    ssize_t length = getline(
-        &reader->line_buffer,
-        &reader->buffer_capacity,
-        reader->stream
-    );
-
-    /* Distinguish EOF, allocation failure and I/O failure. */
-    if (length == -1) {
-        if (errno == ENOMEM) {
-            return LOG_READER_NO_MEMORY;
-        }
-
-        if (ferror(reader->stream)) {
-            return LOG_READER_IO_ERROR;
-        }
-
-        if (feof(reader->stream)) {
-            return LOG_READER_EOF;
-        }
-
-        return LOG_READER_IO_ERROR;
+    const char *line = NULL;
+    log_reader_status_t line_status = log_reader_next_line(reader, &line);
+    if (line_status != LOG_READER_OK) {
+        return line_status;
     }
 
-    /* Count every consumed line, including invalid records. */
-    reader->line_number++;
-
-    /*
-     * getline() appends its own terminator at line_buffer[length]. Inspect
-     * only bytes read from the file so embedded NUL bytes are rejected.
-     */
-    if (memchr(reader->line_buffer, '\0', (size_t)length) != NULL) {
-        return LOG_READER_INVALID_RECORD;
-    }
-
-    /* Remove LF or CRLF, leaving the raw record text NUL-terminated. */
-    if (length > 0 && reader->line_buffer[length - 1] == '\n') {
-        reader->line_buffer[--length] = '\0';
-
-        if (length > 0 && reader->line_buffer[length - 1] == '\r') {
-            reader->line_buffer[--length] = '\0';
-        }
-    }
-
-    /*
-     * Both constructors copy the reusable getline buffer. The parsed reader
-     * preserves its historical behaviour; the raw reader defers syntax checks.
-     */
     log_task_t *task = NULL;
     log_task_status_t task_status;
 
     if (parse_record) {
-        task_status = create_log_task_with_status(
-            reader->line_buffer,
-            &task
-        );
+        task_status = create_log_task_with_status(line, &task);
     } else {
-        task_status = create_raw_log_task_with_status(
-            reader->line_buffer,
-            &task
-        );
+        task_status = create_raw_log_task_with_status(line, &task);
     }
 
     switch (task_status) {
         case LOG_TASK_OK:
             *task_out = task;
             return LOG_READER_OK;
-
         case LOG_TASK_INVALID_RECORD:
             return LOG_READER_INVALID_RECORD;
-
         case LOG_TASK_NO_MEMORY:
             return LOG_READER_NO_MEMORY;
-
         case LOG_TASK_INVALID_ARGUMENT:
         default:
             return LOG_READER_IO_ERROR;
     }
 }
-
 
 log_reader_status_t log_reader_next(
     log_reader_t *reader,

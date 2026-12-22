@@ -253,4 +253,14 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/single-task parallel processor, batch-enabled parallel processor, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output remains future work. M8.5.5 and M8.5.6 establish batch-size and worker-scaling baselines. M8.5.7.1 adds raw tasks and deferred parsing, and M8.5.7.2 adds worker-side parsing while preserving existing processor APIs. M8.5.7.3 adds a benchmark comparison between producer-side and worker-side parsing. M8.5.8.2 combines task metadata and its copied input in one allocation. M8.5.8.5 adds a bounded reusable task pool with retained per-slot input buffers. M8.5.8.6 adds custom worker-pool batch-release callbacks, shutdown retries and queued-task recovery for pooled ownership. The reusable task pool is not yet integrated into the main log processor, and no end-to-end speedup is claimed.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/single-task parallel processor, batch-enabled parallel processor, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output remains future work. M8.5.5 and M8.5.6 establish batch-size and worker-scaling baselines. M8.5.7.1 adds raw tasks and deferred parsing, and M8.5.7.2 adds worker-side parsing while preserving existing processor APIs. M8.5.7.3 adds a benchmark comparison between producer-side and worker-side parsing. M8.5.8.2 combines task metadata and its copied input in one allocation. M8.5.8.5 adds a bounded reusable task pool with retained per-slot input buffers. M8.5.8.6 adds custom worker-pool batch-release callbacks, shutdown retries and queued-task recovery for pooled ownership. M8.5.8.7 integrates the task pool into a new worker-parsed processor API while preserving existing processor entry points. The pooled path passes normal, ASan/UBSan and ThreadSanitizer verification; a separate benchmark comparison is still required before claiming a performance improvement.
+
+
+### Reusable task-pool processing
+
+The parallel worker-parsed processor also exposes
+`log_processor_run_parallel_batched_parsing_with_task_pool()`. This mode
+reads lines into the reader's borrowed buffer, copies them into reusable task
+slots, parses them on worker threads, and returns completed task batches to
+the pool. The existing sequential, parallel, batched, and worker-parsed APIs
+retain their existing allocation and ownership behaviour.
