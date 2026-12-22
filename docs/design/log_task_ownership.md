@@ -26,19 +26,27 @@ typedef struct {
 
 ## 3. Creation and allocations
 
-`create_log_task(const char *input)` performs these steps:
+`create_raw_log_task_with_status(const char *input, log_task_t **task_out)`
+performs the allocation and copy steps without parsing:
 
-1. Reject a null input pointer.
+1. Reject invalid arguments or an occupied output pointer.
 2. Allocate one `log_task_t` object.
 3. Compute the input length with `strlen()`.
 4. Allocate `input_length + 1` bytes for the task buffer.
 5. Copy the input, including its terminating null byte, using `memcpy()`.
-6. Parse the owned buffer into `task->record`.
-7. Return the task pointer on success.
+6. Initialize the record to zero and `parsed` to false.
 
-There are two independent dynamic allocations on the successful path: the task structure and its input buffer. The parser itself performs no dynamic allocation.
+`parse_log_task_with_status(task)` parses the task-owned buffer in place. On
+success, the record pointers refer into the task buffer and `parsed` becomes
+true. Repeated calls on an already parsed task return success without parsing
+the mutated buffer a second time. A parse failure leaves ownership with the
+caller; the caller remains responsible for destroying the task.
 
-The input must be a valid null-terminated C string. `create_log_task()` does not mutate the caller's original input.
+`create_log_task_with_status()` composes raw task creation and parsing, so the
+existing reader and callers continue to receive already-parsed tasks. There
+are still two independent dynamic allocations on successful task creation;
+the parser itself performs no allocation. The input must be a valid
+null-terminated C string, and task creation does not mutate the caller's input.
 
 ## 4. Ownership after creation
 
@@ -57,21 +65,21 @@ The buffer is freed first because the task structure contains the pointer to it.
 
 ## 6. Object lifetime
 
-The task, its buffer, and all record string pointers remain valid until `destroy_log_task()` is called. After destruction, the task pointer and every pointer into its buffer are invalid and must not be used.
+The task and its buffer remain valid until `destroy_log_task()` is called. After successful parsing, the record string pointers also remain valid until destruction. Before parsing, callers must not treat the zero-initialized record as a valid log record. After destruction, the task pointer and every pointer into its buffer are invalid and must not be used.
 
 The caller must not destroy a task while another part of the program is reading it.
 
-## 7. Planned producer-queue-worker ownership transfer
+## 7. Producer-queue-worker ownership transfer
 
-The intended future lifecycle is:
+The current queue and worker-pool lifecycle is:
 
 ```text
-Producer creates task
+Producer creates parsed or raw task
         |
         v
 Producer owns task
         |
-        | successful queue insertion (future API contract)
+        | successful queue insertion
         v
 Queue owns task
         |
@@ -79,12 +87,16 @@ Queue owns task
         v
 Worker owns task
         |
-        | processing completes
+        | parse (when using raw-task processing), callback, statistics
         v
 Worker destroys task
 ```
 
-This transfer is a design target, not current implemented behaviour: the production task queue and worker pool have not yet been integrated. The queue API must define whether a successful push transfers ownership. If insertion fails, the producer must retain ownership and destroy the task or retry according to the caller's policy. A worker becomes responsible for destruction only after it has successfully retrieved ownership of the task.
+A successful queue insertion transfers ownership. If insertion fails, the
+producer retains ownership and must destroy the task or retry. A worker becomes
+responsible for destruction only after it has successfully retrieved the task.
+The current processor still uses parsed tasks; worker-side raw parsing is a
+subsequent integration step.
 
 ## 8. Concurrency considerations
 
@@ -99,5 +111,6 @@ The current task functions have no shared mutable global state, but full concurr
 ## 10. Current limitations
 
 - The input is a null-terminated string; this API does not accept an explicit input length.
-- The task buffer is sized to the input string; file reading and maximum-record policies are not implemented yet.
-- Task queue insertion, worker ownership, cancellation, and shutdown behaviour are not implemented yet.
+- The task buffer is sized to the input string; the reader does not impose a maximum-record policy.
+- Raw task construction and deferred parsing are available as primitives. The processor has not yet been changed to parse raw tasks on worker threads.
+- Queue ownership, cancellation, and shutdown behaviour are defined by the queue and worker-pool designs.

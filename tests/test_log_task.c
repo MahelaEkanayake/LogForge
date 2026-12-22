@@ -268,6 +268,80 @@ static void test_legacy_allocation_failure(void)
 }
 
 
+
+static void test_raw_task_and_deferred_parsing(void)
+{
+    const char *input =
+        "2026-12-22T10:15:00Z|ERROR|storage|Deferred parsing works";
+    log_task_t *task = NULL;
+
+    assert(create_raw_log_task_with_status(input, &task) == LOG_TASK_OK);
+    assert(task != NULL);
+    assert(task->buffer != NULL);
+    assert(strcmp(task->buffer, input) == 0);
+    assert(task->parsed == false);
+    assert(task->record.timestamp == NULL);
+
+    assert(parse_log_task_with_status(task) == LOG_TASK_OK);
+    assert(task->parsed == true);
+    assert(strcmp(task->record.timestamp, "2026-12-22T10:15:00Z") == 0);
+    assert(task->record.level == LOG_ERROR);
+    assert(strcmp(task->record.service, "storage") == 0);
+    assert(strcmp(task->record.message, "Deferred parsing works") == 0);
+
+    /* Parsing an already-parsed task must not parse its mutated buffer again. */
+    assert(parse_log_task_with_status(task) == LOG_TASK_OK);
+    assert(strcmp(task->record.message, "Deferred parsing works") == 0);
+
+    destroy_log_task(task);
+
+    puts("[PASS] Raw task creation and deferred parsing");
+}
+
+
+static void test_raw_task_retains_ownership_on_parse_failure(void)
+{
+    const char *input = "not a valid log record";
+    log_task_t *task = NULL;
+
+    assert(create_raw_log_task_with_status(input, &task) == LOG_TASK_OK);
+    assert(task != NULL);
+    assert(task->parsed == false);
+
+    assert(parse_log_task_with_status(task) == LOG_TASK_INVALID_RECORD);
+    assert(task->parsed == false);
+    assert(task->record.timestamp == NULL);
+    assert(strcmp(task->buffer, input) == 0);
+
+    /* The caller still owns the raw task after a parse failure. */
+    destroy_log_task(task);
+    puts("[PASS] Raw task ownership is retained on parse failure");
+}
+
+
+static void test_raw_task_argument_validation(void)
+{
+    log_task_t *task = NULL;
+
+    assert(create_raw_log_task_with_status(NULL, &task) ==
+           LOG_TASK_INVALID_ARGUMENT);
+    assert(task == NULL);
+    assert(create_raw_log_task_with_status(valid_input, NULL) ==
+           LOG_TASK_INVALID_ARGUMENT);
+    assert(parse_log_task_with_status(NULL) == LOG_TASK_INVALID_ARGUMENT);
+
+    task = create_log_task(valid_input);
+    assert(task != NULL);
+    log_task_t *original = task;
+
+    assert(create_raw_log_task_with_status(valid_input, &task) ==
+           LOG_TASK_INVALID_ARGUMENT);
+    assert(task == original);
+
+    destroy_log_task(task);
+    puts("[PASS] Raw task APIs validate arguments and preserve output ownership");
+}
+
 int main(void)
 {
     test_valid_task();
@@ -279,6 +353,9 @@ int main(void)
     test_status_failure_preserves_output();
     test_status_allocation_failures();
     test_legacy_allocation_failure();
+    test_raw_task_and_deferred_parsing();
+    test_raw_task_retains_ownership_on_parse_failure();
+    test_raw_task_argument_validation();
 
     printf("\nAll log task tests passed.\n");
 

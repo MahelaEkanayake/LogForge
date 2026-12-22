@@ -22,6 +22,9 @@ typedef struct {
     log_worker_stats_t *worker_stats;
     size_t worker_count;
     atomic_size_t records_processed;
+    atomic_size_t records_accepted;
+    atomic_size_t invalid_records;
+    atomic_int task_parse_status;
     atomic_int statistics_status;
 } parallel_processor_context_t;
 
@@ -314,6 +317,51 @@ static void process_task_on_worker(
 }
 
 /*
+ * Worker callback for raw tasks. Syntax validation is deliberately deferred
+ * until the task is exclusively owned by this worker. Invalid records are
+ * counted atomically and never reach the application callback or statistics.
+ */
+static void parse_and_process_raw_task_on_worker(
+    log_task_t *task,
+    size_t worker_id,
+    void *context
+)
+{
+    parallel_processor_context_t *processor_context = context;
+    log_task_status_t parse_status = parse_log_task_with_status(task);
+
+    if (parse_status == LOG_TASK_INVALID_RECORD) {
+        atomic_fetch_add_explicit(
+            &processor_context->invalid_records,
+            1U,
+            memory_order_relaxed
+        );
+        return;
+    }
+
+    if (parse_status != LOG_TASK_OK) {
+        int expected_status = LOG_TASK_OK;
+        (void)atomic_compare_exchange_strong_explicit(
+            &processor_context->task_parse_status,
+            &expected_status,
+            (int)parse_status,
+            memory_order_relaxed,
+            memory_order_relaxed
+        );
+        return;
+    }
+
+    /* Only syntactically valid records count as accepted. */
+    atomic_fetch_add_explicit(
+        &processor_context->records_accepted,
+        1U,
+        memory_order_relaxed
+    );
+
+    process_task_on_worker(task, worker_id, context);
+}
+
+/*
  * Submit every task in a producer-owned batch. A successful partial
  * submission transfers only the accepted prefix; the producer retries the
  * remaining suffix. On failure, every task that was not accepted is
@@ -323,6 +371,7 @@ static log_processor_status_t submit_pending_batch(
     worker_pool_t *pool,
     log_task_t **tasks,
     size_t task_count,
+    bool count_accepted_on_submit,
     log_processor_result_t *result_out
 )
 {
@@ -346,7 +395,9 @@ static log_processor_status_t submit_pending_batch(
             tasks[offset + i] = NULL;
         }
 
-        result_out->records_accepted += submitted_count;
+        if (count_accepted_on_submit) {
+            result_out->records_accepted += submitted_count;
+        }
         offset += submitted_count;
 
         if (pool_status != WORKER_POOL_OK || submitted_count == 0U) {
@@ -377,6 +428,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
     size_t queue_capacity,
     size_t batch_size,
     bool batch_enabled,
+    bool parse_on_worker,
     log_processor_callback_fn process_fn,
     void *context,
     log_processor_result_t *result_out
@@ -391,6 +443,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
     if (path == NULL || path[0] == '\0' ||
         worker_count == 0 || queue_capacity == 0 ||
         process_fn == NULL ||
+        (parse_on_worker && !batch_enabled) ||
         (batch_enabled &&
          (batch_size == 0U || batch_size > queue_capacity))) {
         return LOG_PROCESSOR_INVALID_ARGUMENT;
@@ -409,7 +462,10 @@ static log_processor_status_t log_processor_run_parallel_internal(
         .worker_count = worker_count
     };
 
-    atomic_init(&processor_context.records_processed, 0);
+    atomic_init(&processor_context.records_processed, 0U);
+    atomic_init(&processor_context.records_accepted, 0U);
+    atomic_init(&processor_context.invalid_records, 0U);
+    atomic_init(&processor_context.task_parse_status, LOG_TASK_OK);
     atomic_init(&processor_context.statistics_status, LOG_STATS_OK);
 
     /*
@@ -452,7 +508,9 @@ static log_processor_status_t log_processor_run_parallel_internal(
             worker_count,
             queue_capacity,
             batch_size,
-            process_task_on_worker,
+            parse_on_worker
+                ? parse_and_process_raw_task_on_worker
+                : process_task_on_worker,
             &processor_context,
             &pool
         );
@@ -593,7 +651,9 @@ static log_processor_status_t log_processor_run_parallel_internal(
         for (;;) {
             log_task_t *task = NULL;
 
-            reader_status = log_reader_next(reader, &task);
+            reader_status = parse_on_worker
+                ? log_reader_next_raw(reader, &task)
+                : log_reader_next(reader, &task);
             result_out->lines_read = log_reader_line_number(reader);
 
             switch (reader_status) {
@@ -602,7 +662,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
                         /* Preserve already-read work before stopping. */
                         if (pending_count > 0U) {
                             (void)submit_pending_batch(
-                                pool, task_batch, pending_count, result_out
+                                pool, task_batch, pending_count, !parse_on_worker, result_out
                             );
                             pending_count = 0U;
                         }
@@ -615,7 +675,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
 
                     if (pending_count == batch_size) {
                         processing_status = submit_pending_batch(
-                            pool, task_batch, pending_count, result_out
+                            pool, task_batch, pending_count, !parse_on_worker, result_out
                         );
                         pending_count = 0U;
 
@@ -626,13 +686,21 @@ static log_processor_status_t log_processor_run_parallel_internal(
                     break;
 
                 case LOG_READER_INVALID_RECORD:
-                    result_out->invalid_records++;
+                    if (parse_on_worker) {
+                        atomic_fetch_add_explicit(
+                            &processor_context.invalid_records,
+                            1U,
+                            memory_order_relaxed
+                        );
+                    } else {
+                        result_out->invalid_records++;
+                    }
                     break;
 
                 case LOG_READER_EOF:
                     if (pending_count > 0U) {
                         processing_status = submit_pending_batch(
-                            pool, task_batch, pending_count, result_out
+                            pool, task_batch, pending_count, !parse_on_worker, result_out
                         );
                         pending_count = 0U;
                     }
@@ -642,7 +710,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
                     /* Submit earlier valid records, but preserve reader error. */
                     if (pending_count > 0U) {
                         (void)submit_pending_batch(
-                            pool, task_batch, pending_count, result_out
+                            pool, task_batch, pending_count, !parse_on_worker, result_out
                         );
                         pending_count = 0U;
                     }
@@ -652,7 +720,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
                 case LOG_READER_IO_ERROR:
                     if (pending_count > 0U) {
                         (void)submit_pending_batch(
-                            pool, task_batch, pending_count, result_out
+                            pool, task_batch, pending_count, !parse_on_worker, result_out
                         );
                         pending_count = 0U;
                     }
@@ -663,7 +731,7 @@ static log_processor_status_t log_processor_run_parallel_internal(
                     destroy_log_task(task);
                     if (pending_count > 0U) {
                         (void)submit_pending_batch(
-                            pool, task_batch, pending_count, result_out
+                            pool, task_batch, pending_count, !parse_on_worker, result_out
                         );
                         pending_count = 0U;
                     }
@@ -703,6 +771,22 @@ processing_finished:
             memory_order_relaxed
         );
 
+    int worker_task_parse_status = atomic_load_explicit(
+        &processor_context.task_parse_status,
+        memory_order_relaxed
+    );
+
+    if (parse_on_worker) {
+        result_out->records_accepted = atomic_load_explicit(
+            &processor_context.records_accepted,
+            memory_order_relaxed
+        );
+        result_out->invalid_records = atomic_load_explicit(
+            &processor_context.invalid_records,
+            memory_order_relaxed
+        );
+    }
+
     int worker_stats_status = atomic_load_explicit(
         &processor_context.statistics_status,
         memory_order_relaxed
@@ -735,6 +819,13 @@ processing_finished:
      */
     if (processing_status != LOG_PROCESSOR_OK) {
         return processing_status;
+    }
+
+    if (worker_task_parse_status == LOG_TASK_NO_MEMORY) {
+        return LOG_PROCESSOR_NO_MEMORY;
+    }
+    if (worker_task_parse_status != LOG_TASK_OK) {
+        return LOG_PROCESSOR_READER_ERROR;
     }
 
     if (worker_stats_status != LOG_STATS_OK) {
@@ -771,6 +862,7 @@ log_processor_status_t log_processor_run_parallel(
         queue_capacity,
         0U,
         false,
+        false,
         process_fn,
         context,
         result_out
@@ -792,6 +884,30 @@ log_processor_status_t log_processor_run_parallel_batched(
         worker_count,
         queue_capacity,
         batch_size,
+        true,
+        false,
+        process_fn,
+        context,
+        result_out
+    );
+}
+
+log_processor_status_t log_processor_run_parallel_batched_parsing(
+    const char *path,
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
+    log_processor_callback_fn process_fn,
+    void *context,
+    log_processor_result_t *result_out
+)
+{
+    return log_processor_run_parallel_internal(
+        path,
+        worker_count,
+        queue_capacity,
+        batch_size,
+        true,
         true,
         process_fn,
         context,

@@ -52,14 +52,14 @@ static void print_usage(const char *program_name)
         "<records> <services> <experiment> <iterations> [batch_size]\n\n"
         "Arguments:\n"
         "  input           Input log file\n"
-        "  mode            sequential, parallel, or batched\n"
+        "  mode            sequential, parallel, batched, or worker-parsed\n"
         "  workers         Worker count (sequential requires 1)\n"
         "  queue_capacity  Queue capacity (sequential requires 0)\n"
         "  records         Expected number of valid records\n"
         "  services        Expected number of distinct services\n"
         "  experiment      Experiment label (letters, digits, _, -, .)\n"
         "  iterations      Number of measured iterations\n"
-        "  batch_size      Required for batched mode; 1..queue_capacity\n\n"
+        "  batch_size      Required for batched/worker-parsed; 1..queue_capacity\n\n"
         "Sequential and parallel invocations retain the original argument form.\n"
         "The harness performs one warm-up run before measured iterations.\n",
         program_name
@@ -146,6 +146,18 @@ static log_processor_status_t run_processor(
     if (strcmp(config->mode, "sequential") == 0) {
         return log_processor_run_sequential(
             config->input_path,
+            benchmark_callback,
+            NULL,
+            result_out
+        );
+    }
+
+    if (strcmp(config->mode, "worker-parsed") == 0) {
+        return log_processor_run_parallel_batched_parsing(
+            config->input_path,
+            config->worker_count,
+            config->queue_capacity,
+            config->batch_size,
             benchmark_callback,
             NULL,
             result_out
@@ -398,11 +410,12 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
         config.batch_size = 1;
-    } else if (strcmp(config.mode, "batched") == 0) {
+    } else if (strcmp(config.mode, "batched") == 0 ||
+               strcmp(config.mode, "worker-parsed") == 0) {
         if (config.worker_count == 0 || config.queue_capacity == 0) {
             fprintf(
                 stderr,
-                "Error: batched mode requires positive workers and queue capacity.\n"
+                "Error: batched modes require positive workers and queue capacity.\n"
             );
             return EXIT_FAILURE;
         }
@@ -410,12 +423,12 @@ int main(int argc, char *argv[])
             config.batch_size > config.queue_capacity) {
             fprintf(
                 stderr,
-                "Error: batched mode requires batch_size in the range 1..queue_capacity.\n"
+                "Error: batched modes require batch_size in the range 1..queue_capacity.\n"
             );
             return EXIT_FAILURE;
         }
     } else {
-        fprintf(stderr, "Error: mode must be sequential, parallel, or batched.\n");
+        fprintf(stderr, "Error: mode must be sequential, parallel, batched, or worker-parsed.\n");
         return EXIT_FAILURE;
     }
 

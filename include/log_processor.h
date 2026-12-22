@@ -165,4 +165,36 @@ log_processor_status_t log_processor_run_parallel_batched(
     log_processor_result_t *result_out
 );
 
+/*
+ * Processes raw log lines using a batch-enabled worker pool that parses each
+ * task on the worker that owns it.
+ *
+ * The producer reads and copies raw lines into independently owned tasks.
+ * Workers parse those tasks before invoking process_fn. Syntactically invalid
+ * records are skipped and counted; they do not invoke the callback or update
+ * statistics. Embedded NUL bytes are rejected by the reader and counted as
+ * invalid records.
+ *
+ * batch_size must be greater than zero and no larger than queue_capacity.
+ * All callback, result ownership, fatal reader error, and graceful shutdown
+ * rules otherwise match log_processor_run_parallel_batched().
+ *
+ * Counter semantics for this API:
+ *   lines_read: every consumed input line, including malformed lines.
+ *   records_accepted: raw tasks successfully parsed and eligible for callback.
+ *   records_processed: callbacks that completed.
+ *   invalid_records: malformed syntax plus lines containing embedded NUL.
+ *
+ * result_out must be zero-initialized and destroyed before reuse.
+ */
+log_processor_status_t log_processor_run_parallel_batched_parsing(
+    const char *path,
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
+    log_processor_callback_fn process_fn,
+    void *context,
+    log_processor_result_t *result_out
+);
+
 #endif /* LOGFORGE_LOG_PROCESSOR_H */

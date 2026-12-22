@@ -587,6 +587,10 @@ static void test_invalid_reader_arguments(void)
 
     assert(log_reader_next(NULL, NULL) ==
            LOG_READER_INVALID_ARGUMENT);
+    assert(log_reader_next_raw(NULL, &task) ==
+           LOG_READER_INVALID_ARGUMENT);
+    assert(log_reader_next_raw(NULL, NULL) ==
+           LOG_READER_INVALID_ARGUMENT);
 
     assert(log_reader_line_number(NULL) == 0);
 
@@ -595,6 +599,89 @@ static void test_invalid_reader_arguments(void)
     printf("[PASS] Invalid reader arguments\n");
 }
 
+
+
+static void test_raw_reader_defers_log_syntax_validation(void)
+{
+    const char contents[] =
+        "2026-12-22T10:15:00Z|INFO|reader|Valid raw line\r\n"
+        "this is malformed\n"
+        "\n";
+    char path[] = "/tmp/logforge-reader-XXXXXX";
+
+    assert(create_temp_file(
+        path, sizeof(path), contents, sizeof(contents) - 1U
+    ) == 0);
+
+    log_reader_t *reader = NULL;
+    assert(log_reader_open(path, &reader) == LOG_READER_OK);
+
+    log_task_t *task = NULL;
+
+    assert(log_reader_next_raw(reader, &task) == LOG_READER_OK);
+    assert(task != NULL);
+    assert(task->parsed == false);
+    assert(strcmp(
+        task->buffer,
+        "2026-12-22T10:15:00Z|INFO|reader|Valid raw line"
+    ) == 0);
+    assert(parse_log_task_with_status(task) == LOG_TASK_OK);
+    assert(strcmp(task->record.message, "Valid raw line") == 0);
+    destroy_log_task(task);
+    task = NULL;
+
+    /* Malformed log syntax is returned as a raw task, not a reader error. */
+    assert(log_reader_next_raw(reader, &task) == LOG_READER_OK);
+    assert(task != NULL);
+    assert(task->parsed == false);
+    assert(strcmp(task->buffer, "this is malformed") == 0);
+    assert(parse_log_task_with_status(task) == LOG_TASK_INVALID_RECORD);
+    destroy_log_task(task);
+    task = NULL;
+
+    /* Empty lines are likewise deferred to the parser. */
+    assert(log_reader_next_raw(reader, &task) == LOG_READER_OK);
+    assert(task != NULL);
+    assert(task->buffer[0] == '\0');
+    assert(parse_log_task_with_status(task) == LOG_TASK_INVALID_RECORD);
+    destroy_log_task(task);
+    task = NULL;
+
+    assert(log_reader_line_number(reader) == 3U);
+    assert(log_reader_next_raw(reader, &task) == LOG_READER_EOF);
+    assert(task == NULL);
+
+    log_reader_close(reader);
+    assert(unlink(path) == 0);
+    puts("[PASS] Raw reader defers syntax validation and owns line buffers");
+}
+
+
+static void test_raw_reader_rejects_embedded_null(void)
+{
+    const char contents[] = {
+        '2', '0', '2', '6', '|', 'I', 'N', 'F', 'O', '|',
+        's', 'v', 'c', '|', 'A', '\0', 'B', '\n'
+    };
+    char path[] = "/tmp/logforge-reader-XXXXXX";
+
+    assert(create_temp_file(
+        path, sizeof(path), contents, sizeof(contents)
+    ) == 0);
+
+    log_reader_t *reader = NULL;
+    assert(log_reader_open(path, &reader) == LOG_READER_OK);
+
+    log_task_t *task = NULL;
+    assert(log_reader_next_raw(reader, &task) == LOG_READER_INVALID_RECORD);
+    assert(task == NULL);
+    assert(log_reader_line_number(reader) == 1U);
+    assert(log_reader_next_raw(reader, &task) == LOG_READER_EOF);
+
+    log_reader_close(reader);
+    assert(unlink(path) == 0);
+    puts("[PASS] Raw reader rejects embedded null bytes");
+}
 
 int main(void)
 {
@@ -609,6 +696,8 @@ int main(void)
     test_reader_structure_allocation_failure();
     test_getline_allocation_failure();
     test_task_allocation_failures_from_reader();
+    test_raw_reader_defers_log_syntax_validation();
+    test_raw_reader_rejects_embedded_null();
     test_invalid_reader_arguments();
 
     printf("\nAll log reader tests passed.\n");

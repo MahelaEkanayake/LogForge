@@ -4,7 +4,7 @@
 
 This document defines the experimental methodology for evaluating the performance and scalability of LogForge.
 
-The objective is to measure the performance of the sequential and parallel processing implementations, understand the effect of worker count and queue capacity, and evaluate the cost of maintaining per-service statistics.
+The objective is to measure the performance of sequential and parallel processing, understand the effect of worker count and queue capacity, evaluate the cost of per-service statistics, and compare producer-side parsing with worker-side parsing.
 
 The experiments must be reproducible, use consistent workloads, and produce machine-readable results.
 
@@ -52,15 +52,16 @@ The primary measurement begins immediately before calling:
 
 - `log_processor_run_sequential()`,
 - `log_processor_run_parallel()`, or
-- `log_processor_run_parallel_batched()`.
+- `log_processor_run_parallel_batched()`; or
+- `log_processor_run_parallel_batched_parsing()`.
 
 It ends immediately after the processor function returns.
 
 The measurement includes:
 
 - Input file opening and reading.
-- Log parsing.
-- Task allocation and destruction.
+- Log parsing, whether it occurs in the producer or workers.
+- Raw/parsed task allocation and destruction.
 - Queue operations.
 - Worker creation and shutdown.
 - Statistics collection.
@@ -276,6 +277,43 @@ configuration order; therefore, thermal or time-dependent drift should be
 considered when interpreting small differences. For close results, repeat the
 matrix in a different order or across multiple sessions before claiming a
 meaningful improvement.
+
+### 5.7 Experiment G — Parsing location
+
+Compare the existing producer-parsed paths with the worker-parsed path while
+holding the dataset, worker count, queue capacity, and batch size constant.
+
+| Configuration | Mode | Parsing location | Batch size |
+|---|---|---|---:|
+| Sequential baseline | `sequential` | Calling thread | N/A |
+| Legacy parallel | `parallel` | Single producer | Single-task queue |
+| Producer-parsed batch | `batched` | Single producer | 16 |
+| Worker-parsed batch | `worker-parsed` | Worker threads | 16 |
+
+Initial fixed parameters:
+
+- Records: 1,000,000.
+- Distinct services: 256.
+- Workers: 4.
+- Queue capacity: 64.
+- Batch size for both batch modes: 16.
+- Measured iterations: 5, preceded by one warm-up per configuration.
+
+The only intended architectural variable between the two batch configurations
+is where parsing occurs. The producer still performs file reading and raw-task
+creation for worker-parsed mode. This experiment therefore evaluates the
+end-to-end effect of deferred parsing; it does not isolate parser CPU time from
+all other producer and worker costs.
+
+The input dataset must contain only valid records for the initial throughput
+comparison so each configuration processes the same expected record count.
+Malformed-record handling remains covered by correctness tests, not this
+throughput matrix.
+
+The runner writes all raw measurements to one CSV. Compare medians and
+throughput, and inspect min/max or coefficient of variation before declaring a
+small difference meaningful. Configuration order is fixed, so thermal and
+system-load drift remain possible.
 
 ## 6. Measurement Methodology
 

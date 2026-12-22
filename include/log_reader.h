@@ -65,6 +65,23 @@ log_reader_status_t log_reader_next(
     log_task_t **task_out
 );
 
+/*
+ * Reads the next line and creates a raw task without parsing its log syntax.
+ *
+ * Line-ending removal, embedded-NUL rejection, line counting, allocation
+ * handling, and task ownership match log_reader_next(). A syntactically
+ * malformed line is returned as LOG_READER_OK; the caller can parse it later
+ * with parse_log_task_with_status(), for example on a worker thread.
+ *
+ * task_out must point to NULL. On success, ownership transfers to the caller.
+ * Each returned task owns an independent copy of the line, so the reader can
+ * safely reuse its getline buffer on the next call.
+ */
+log_reader_status_t log_reader_next_raw(
+    log_reader_t *reader,
+    log_task_t **task_out
+);
+
 /* Returns the number of consumed lines, including invalid records. */
 size_t log_reader_line_number(const log_reader_t *reader);
 

@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
@@ -60,9 +61,10 @@ log_reader_status_t log_reader_open(
 }
 
 
-log_reader_status_t log_reader_next(
+static log_reader_status_t log_reader_next_internal(
     log_reader_t *reader,
-    log_task_t **task_out
+    log_task_t **task_out,
+    bool parse_record
 )
 {
     if (reader == NULL || task_out == NULL) {
@@ -84,7 +86,6 @@ log_reader_status_t log_reader_next(
 
     /* Distinguish EOF, allocation failure and I/O failure. */
     if (length == -1) {
-
         if (errno == ENOMEM) {
             return LOG_READER_NO_MEMORY;
         }
@@ -104,48 +105,42 @@ log_reader_status_t log_reader_next(
     reader->line_number++;
 
     /*
-     * Reject embedded null bytes.
-     *
-     * getline() appends its own terminator at line_buffer[length].
-     * Therefore, inspect only the bytes returned by getline().
+     * getline() appends its own terminator at line_buffer[length]. Inspect
+     * only bytes read from the file so embedded NUL bytes are rejected.
      */
     if (memchr(reader->line_buffer, '\0', (size_t)length) != NULL) {
         return LOG_READER_INVALID_RECORD;
     }
 
-    /*
-     * Remove the line ending.
-     *
-     * Handle:
-     * LF:   \n
-     * CRLF: \r\n
-     */
-    if (length > 0 &&
-        reader->line_buffer[length - 1] == '\n') {
-
+    /* Remove LF or CRLF, leaving the raw record text NUL-terminated. */
+    if (length > 0 && reader->line_buffer[length - 1] == '\n') {
         reader->line_buffer[--length] = '\0';
 
-        if (length > 0 &&
-            reader->line_buffer[length - 1] == '\r') {
-
+        if (length > 0 && reader->line_buffer[length - 1] == '\r') {
             reader->line_buffer[--length] = '\0';
         }
     }
 
     /*
-     * Create an independently owned task and inspect
-     * the precise task-creation failure status.
+     * Both constructors copy the reusable getline buffer. The parsed reader
+     * preserves its historical behaviour; the raw reader defers syntax checks.
      */
     log_task_t *task = NULL;
+    log_task_status_t task_status;
 
-    log_task_status_t task_status =
-        create_log_task_with_status(
+    if (parse_record) {
+        task_status = create_log_task_with_status(
             reader->line_buffer,
             &task
         );
+    } else {
+        task_status = create_raw_log_task_with_status(
+            reader->line_buffer,
+            &task
+        );
+    }
 
     switch (task_status) {
-
         case LOG_TASK_OK:
             *task_out = task;
             return LOG_READER_OK;
@@ -157,13 +152,28 @@ log_reader_status_t log_reader_next(
             return LOG_READER_NO_MEMORY;
 
         case LOG_TASK_INVALID_ARGUMENT:
-            return LOG_READER_INVALID_ARGUMENT;
-
         default:
             return LOG_READER_IO_ERROR;
     }
 }
 
+
+log_reader_status_t log_reader_next(
+    log_reader_t *reader,
+    log_task_t **task_out
+)
+{
+    return log_reader_next_internal(reader, task_out, true);
+}
+
+
+log_reader_status_t log_reader_next_raw(
+    log_reader_t *reader,
+    log_task_t **task_out
+)
+{
+    return log_reader_next_internal(reader, task_out, false);
+}
 
 size_t log_reader_line_number(const log_reader_t *reader)
 {

@@ -56,9 +56,11 @@ releases it with `log_processor_result_destroy()`.
 
 The calling thread reads the file in all modes. Sequential mode invokes the
 application callback directly. The original parallel mode submits each valid
-task individually. Batch-enabled parallel mode collects valid tasks into a
-producer-side array and submits batches to a batch-enabled worker pool. Workers
-invoke the callback concurrently in both parallel modes.
+parsed task individually. Batch-enabled parallel mode collects valid parsed
+tasks into a producer-side array and submits batches to a batch-enabled worker
+pool. The worker-parsing mode instead collects raw tasks and defers syntax
+validation to worker threads. Workers invoke the callback concurrently in all
+parallel modes, but only after a task has been successfully parsed.
 
 ## 3. Public interface
 
@@ -73,6 +75,9 @@ The public interface is declared in `include/log_processor.h`.
   configuration plus a `batch_size` that bounds the producer submission batch
   and each worker's queue-removal batch. `batch_size` must be in the range
   `[1, queue_capacity]`.
+- `log_processor_run_parallel_batched_parsing()` uses raw tasks and performs
+  syntax parsing on the worker that owns each task. Its batch-size constraints
+  match `log_processor_run_parallel_batched()`.
 - `log_processor_result_t` reports lines read, records accepted, records
   processed, invalid records, `aggregate_stats` (total and per-severity
   counters), and `service_stats` (the merged per-service table).
@@ -128,14 +133,41 @@ returning the original reader error. This preserves the accepted-work and
 error-priority behaviour of the single-task path. A final partial batch is
 also submitted at EOF.
 
+### 4.4 Batch-enabled worker-side parsing mode
+
+The producer calls `log_reader_next_raw()` and collects independently owned
+raw tasks. It submits those tasks using the existing batch worker-pool API.
+Each worker calls `parse_log_task_with_status()` before the application
+callback. A successful parse increments the valid-record accepted counter and
+then follows the same callback and worker-local statistics path as already
+parsed tasks. A syntax failure increments an atomic invalid-record counter and
+returns without invoking the callback or touching worker statistics. The
+worker pool still destroys the task after the worker callback returns.
+
+Embedded NUL bytes are rejected by `log_reader_next_raw()` before task creation;
+the producer increments the same atomic invalid-record counter for those
+reader-level invalid lines. Thus malformed syntax and embedded NUL input are
+both included exactly once in `invalid_records`.
+
+The raw producer's batch-submission helper does not increment
+`records_accepted` when tasks enter the queue. Their syntax is not known yet.
+Instead, the worker increments `records_accepted` only after a successful parse.
+This preserves the semantic meaning that only valid records are accepted for
+callback processing, even though malformed raw tasks may have been queued.
+
+Only the producer updates `lines_read`. Workers update accepted, invalid, and
+completed counters atomically. The processor reads those counters only after
+pool shutdown has joined all workers. Worker-local statistics remain single-
+writer structures and are merged after shutdown as before.
+
 ## 5. Result semantics
 
 | Field | Meaning |
 |---|---|
 | `lines_read` | Number of input lines consumed by the reader, including malformed lines. |
-| `records_accepted` | Sequential mode: valid tasks accepted for callback processing. Parallel modes: number of individual tasks successfully transferred to the worker pool, including tasks accepted as part of a batch. |
+| `records_accepted` | Sequential and parsed-task parallel modes: valid tasks accepted for callback processing / successfully transferred to the worker pool. Worker-parsing mode: raw tasks successfully parsed and therefore eligible for callback processing (malformed raw tasks are excluded). |
 | `records_processed` | Number of callbacks that returned normally. |
-| `invalid_records` | Number of malformed records skipped by the reader. |
+| `invalid_records` | Parsed-task modes: malformed records skipped by the reader. Worker-parsing mode: malformed syntax discovered by workers plus embedded-NUL lines rejected by the raw reader. |
 | `aggregate_stats.records_processed` | Number of callbacks successfully recorded by the statistics module. On a successful run, this equals `records_processed`. |
 | `aggregate_stats.severity_counts[level]` | Number of processed records at each valid severity. Malformed records are excluded. |
 | `service_stats.count` | Number of distinct service names represented in the result. |
@@ -145,8 +177,8 @@ The result structure is zero-initialized before processing. On fatal errors,
 partial severity and service results remain available. The caller must destroy
 the result with `log_processor_result_destroy()` even when processing returns an
 error, because partial service statistics may own allocations. In parallel
-mode, the completion counter is atomic because callbacks run on multiple
-workers. It is read after pool shutdown and destruction have established that
+mode, completion and worker-parsing result counters are atomic because multiple
+workers update them concurrently. It is read after pool shutdown and destruction have established that
 all workers have terminated. Worker `i` updates only `worker_stats[i]`,
 including its own service table. After joining, the processor merges severity
 counters and merges service entries into the result-owned table, then destroys
