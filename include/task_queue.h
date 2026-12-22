@@ -52,6 +52,28 @@ task_queue_status_t task_queue_push(
 );
 
 /*
+ * Blocking batch insertion.
+ *
+ * Waits while the queue is full and open. Once at least one slot is
+ * available, inserts as many leading tasks as fit and returns immediately;
+ * it does not wait for the complete batch to fit. submitted_count_out is
+ * always set to the number inserted (zero on failure). The first N task
+ * pointers transfer to the queue on success; all remaining pointers remain
+ * caller-owned. A closed queue returns TASK_QUEUE_CLOSED if no task from
+ * this call was inserted.
+ *
+ * tasks must contain task_count non-NULL, distinct task pointers.
+ * task_count must be greater than zero. submitted_count_out must be non-NULL.
+ * The full input array is validated before any task is inserted.
+ */
+task_queue_status_t task_queue_push_batch(
+    task_queue_t *queue,
+    log_task_t *const *tasks,
+    size_t task_count,
+    size_t *submitted_count_out
+);
+
+/*
  * Nonblocking removal. Returns TASK_QUEUE_EMPTY when empty and open,
  * or TASK_QUEUE_CLOSED when closed and empty. task_out must point to NULL.
  * On success, ownership transfers to the caller.
@@ -69,6 +91,27 @@ task_queue_status_t task_queue_try_pop(
 task_queue_status_t task_queue_pop(
     task_queue_t *queue,
     log_task_t **task_out
+);
+
+/*
+ * Blocking batch removal.
+ *
+ * Waits while the queue is empty and open. Once at least one task is
+ * available, removes up to max_count tasks currently queued and returns;
+ * it does not wait to fill the batch. A closed queue is drained normally,
+ * and TASK_QUEUE_CLOSED is returned only when it is both closed and empty.
+ * popped_count_out is always set to the number removed (zero on failure).
+ * Ownership of the first N output pointers transfers to the caller.
+ *
+ * max_count must be greater than zero, tasks_out and popped_count_out must
+ * be non-NULL, and every one of the max_count output slots must initially
+ * contain NULL.
+ */
+task_queue_status_t task_queue_pop_batch(
+    task_queue_t *queue,
+    log_task_t **tasks_out,
+    size_t max_count,
+    size_t *popped_count_out
 );
 
 /*

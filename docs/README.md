@@ -7,20 +7,23 @@
 - [Log task and memory ownership](design/log_task_ownership.md)
 - [Log reader design](design/log_reader.md)
 - [Bounded task queue design — M3](design/task_queue.md)
-- [Worker pool design — M4](design/worker_pool.md)
-- [Log processor design — M5/M6](design/log_processor.md)
+- [Worker pool design — M4/M8.5.3](design/worker_pool.md)
+- [Log processor design — M5/M6/M8.5.4](design/log_processor.md)
 - [Per-worker statistics design — M6](design/log_stats.md)
 - [Per-service statistics design — M6.3](design/service_statistics.md)
 - [Service error ranking design — M6.4](design/service_ranking.md)
 - [Command-line interface design](design/cli.md)
+- [Benchmark methodology — M8/M8.5.5](design/benchmark_methodology.md)
 
 ## Testing
 
 - [M1 test plan](testing/m1_test_plan.md)
 - [M2 test plan](testing/m2_test_plan.md)
 - [M3 task queue test plan](testing/task_queue_test_plan.md)
-- [M4 worker pool test plan](testing/worker_pool_test_plan.md)
+- [M4/M8.5.3 worker pool test plan](testing/worker_pool_test_plan.md)
 - [M5 log processor test plan](testing/log_processor_test_plan.md)
+- [M8.5.4 batch-enabled processor test plan](testing/batched_processor_test_plan.md)
+- [M8.5.5 benchmark harness and batch matrix test plan](testing/benchmark_test_plan.md)
 - [CLI integration test plan](testing/cli_test_plan.md)
 - [High-cardinality statistics test plan — M6.3.6](testing/high_cardinality_test_plan.md)
 - [Service error ranking test plan — M6.4](testing/service_ranking_test_plan.md)
@@ -33,4 +36,4 @@
 - [ADR-004: Mutex- and condition-variable-based task queue](decisions/ADR-004-blocking-task-queue.md)
 - [ADR-005: POSIX worker pool built on the bounded task queue](decisions/ADR-005-worker-pool.md)
 
-The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. M5.4 error-path coverage includes allocation failure at each processor initialization boundary, ownership-preserving submission failures, worker errors, cleanup retries, and deterministic error-precedence regression. M5.5 connects the processor to the application CLI. M6.1 adds checked statistics primitives; M6.2 integrates worker-local severity counters; M6.3 adds worker-owned service tables, post-shutdown service aggregation, result ownership, CLI service summaries, and high-cardinality stress validation (M6.3.6). The dedicated M6.3.6 test processes 4,096 distinct service names plus 128 shared-service records in both sequential and parallel modes. M6.4 adds a read-only ranking API for ERROR-bearing services and a top-five CLI summary, with explicit borrowed-pointer ownership and deterministic tie-breaking. Queue and pool destruction require the caller to ensure that no other thread can still access the object.
+M8.5.2 adds blocking batch insertion and removal to the bounded queue. M8.5.3 integrates worker-side batch removal and producer-side batch submission into the worker pool while retaining the original single-task APIs. M8.5.4 integrates producer-side batch collection and submission through `log_processor_run_parallel_batched()` while retaining the original sequential and single-task parallel APIs. M8.5.5 adds benchmark-harness support for sequential, legacy single-task parallel, and batch-enabled parallel processing, plus a repeatable batch-size matrix for sizes 1, 8, 16, 32, and 64. The experiment determines whether batching improves end-to-end performance; correctness tests alone do not establish a speedup. The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. M5.4 error-path coverage includes allocation failure at each processor initialization boundary, ownership-preserving submission failures, worker errors, cleanup retries, and deterministic error-precedence regression. M5.5 connects the processor to the application CLI. M6.1 adds checked statistics primitives; M6.2 integrates worker-local severity counters; M6.3 adds worker-owned service tables, post-shutdown service aggregation, result ownership, CLI service summaries, and high-cardinality stress validation (M6.3.6). The dedicated M6.3.6 test processes 4,096 distinct service names plus 128 shared-service records in both sequential and parallel modes. M6.4 adds a read-only ranking API for ERROR-bearing services and a top-five CLI summary, with explicit borrowed-pointer ownership and deterministic tie-breaking. Queue and pool destruction require the caller to ensure that no other thread can still access the object.

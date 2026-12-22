@@ -18,6 +18,9 @@ This plan verifies the bounded FIFO queue in `src/task_queue.c`, including mutex
 | Blocking producer wakeup | Producer waits on a full queue and completes insertion after a consumer frees a slot |
 | Close wakes consumer | Closing an empty queue wakes a waiting consumer, which returns `TASK_QUEUE_CLOSED` |
 | Close wakes producer and drains queue | Closing a full queue wakes a waiting producer; failed insertion leaves task caller-owned; consumers can drain queued work after close and then observe closed-and-empty |
+| Batch validation, partial progress, FIFO, and ownership | Rejects invalid arrays without transferring ownership; verifies partial insertion, partial removal, FIFO order, output-slot validation, and closed-and-empty behaviour |
+| Blocking batch push | A producer waits on a full queue, resumes when one slot opens, inserts only the available portion, and reports the exact transferred count |
+| Blocking batch pop | A consumer waits on an empty queue and receives the currently available tasks in one batch operation |
 
 The blocking wakeup tests use a separate start gate and a short scheduling delay to exercise the wait paths. Repeated concurrent stress testing supplements these targeted tests.
 
@@ -73,10 +76,12 @@ done
 
 ## Ownership properties under test
 
-- Successful push transfers ownership to the queue.
+- Successful single-task push transfers ownership to the queue.
+- Successful batch push transfers only the first reported number of input entries; unsubmitted entries remain caller-owned.
 - Failed push leaves ownership with the caller.
-- Successful pop transfers ownership to the consumer.
-- A rejected occupied output pointer is not overwritten.
+- Successful single-task pop transfers ownership to the consumer.
+- Successful batch pop transfers ownership for the first reported number of output entries; unused slots remain NULL.
+- A rejected occupied output pointer or batch output slot is not overwritten.
 - Closing the queue does not discard tasks already queued.
 - Queue destruction releases tasks still owned by the queue.
 - Consumers release tasks after processing them.
@@ -92,3 +97,7 @@ The M3.4 implementation was verified in the Linux build environment used to prep
 - 20 repeated concurrent stress runs — passed; each run consumed all 6,000 tasks.
 
 These results describe the verification run used to prepare this snapshot. Re-run the commands on the target development machine before committing or releasing it.
+
+## Batch API verification — M8.5.2
+
+The batch API extends the same queue test executable. Its targeted cases verify full-array validation before insertion, partial push ownership, partial pop output ownership, FIFO order through batch operations, blocking wakeups, and closed-queue draining. The batch operations are tested here at the queue boundary; worker-pool and processor integration are separate follow-on steps.

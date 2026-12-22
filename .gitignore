@@ -45,3 +45,11 @@ core
 /experiments/lesson_06/c_strings
 /experiments/lesson_06/log_parser
 /experiments/lesson_07/getline_basics
+# Generated benchmark datasets and results
+/benchmarks/data/
+/benchmarks/results/*
+!/benchmarks/results/.gitkeep
+
+# Python cache files
+__pycache__/
+*.py[cod]

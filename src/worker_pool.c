@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 #include "task_queue.h"
@@ -18,14 +19,18 @@ typedef enum {
 typedef struct {
     struct worker_pool *pool;
     size_t worker_id;
+    log_task_t **task_batch;
 } worker_thread_arg_t;
 
 struct worker_pool {
     size_t worker_count;
+    size_t batch_size;
+    bool batch_enabled;
 
     pthread_t *threads;
     worker_thread_arg_t *worker_args;
     bool *thread_joined;
+    log_task_t **worker_task_storage;
     size_t threads_created;
 
     task_queue_t *queue;
@@ -102,11 +107,24 @@ static void *worker_thread_main(void *argument)
     worker_pool_t *pool = worker_arg->pool;
 
     for (;;) {
-        log_task_t *task = NULL;
-        task_queue_status_t queue_status = task_queue_pop(
-            pool->queue,
-            &task
-        );
+        size_t popped_count = 0U;
+        task_queue_status_t queue_status;
+
+        if (pool->batch_enabled) {
+            queue_status = task_queue_pop_batch(
+                pool->queue,
+                worker_arg->task_batch,
+                pool->batch_size,
+                &popped_count
+            );
+        } else {
+            log_task_t *task = NULL;
+            queue_status = task_queue_pop(pool->queue, &task);
+            if (queue_status == TASK_QUEUE_OK) {
+                worker_arg->task_batch[0] = task;
+                popped_count = 1U;
+            }
+        }
 
         if (queue_status == TASK_QUEUE_CLOSED) {
             break;
@@ -117,9 +135,20 @@ static void *worker_thread_main(void *argument)
             break;
         }
 
-        /* The callback borrows the task; the worker remains its owner. */
-        pool->process_fn(task, worker_arg->worker_id, pool->context);
-        destroy_log_task(task);
+        /* An OK result must transfer at least one task to this worker. */
+        if (popped_count == 0U) {
+            record_worker_error(pool, WORKER_POOL_QUEUE_ERROR);
+            break;
+        }
+
+        for (size_t i = 0U; i < popped_count; i++) {
+            log_task_t *task = worker_arg->task_batch[i];
+
+            /* The callback borrows the task; the worker remains its owner. */
+            pool->process_fn(task, worker_arg->worker_id, pool->context);
+            destroy_log_task(task);
+            worker_arg->task_batch[i] = NULL;
+        }
     }
 
     return NULL;
@@ -156,20 +185,31 @@ static bool all_created_threads_joined(const worker_pool_t *pool)
     return true;
 }
 
-worker_pool_status_t worker_pool_create(
+worker_pool_status_t worker_pool_create_with_batch_size(
     size_t worker_count,
     size_t queue_capacity,
+    size_t batch_size,
     worker_pool_process_fn process_fn,
     void *context,
     worker_pool_t **pool_out
 )
 {
     if (pool_out == NULL || *pool_out != NULL ||
-        worker_count == 0 || queue_capacity == 0 || process_fn == NULL) {
+        worker_count == 0U || queue_capacity == 0U || batch_size == 0U ||
+        batch_size > queue_capacity || process_fn == NULL) {
         return WORKER_POOL_INVALID_ARGUMENT;
     }
 
-    worker_pool_t *pool = calloc(1, sizeof(*pool));
+    if (worker_count > SIZE_MAX / batch_size) {
+        return WORKER_POOL_NO_MEMORY;
+    }
+
+    size_t task_slot_count = worker_count * batch_size;
+    if (task_slot_count > SIZE_MAX / sizeof(log_task_t *)) {
+        return WORKER_POOL_NO_MEMORY;
+    }
+
+    worker_pool_t *pool = calloc(1U, sizeof(*pool));
     if (pool == NULL) {
         return WORKER_POOL_NO_MEMORY;
     }
@@ -177,9 +217,14 @@ worker_pool_status_t worker_pool_create(
     pool->threads = calloc(worker_count, sizeof(*pool->threads));
     pool->worker_args = calloc(worker_count, sizeof(*pool->worker_args));
     pool->thread_joined = calloc(worker_count, sizeof(*pool->thread_joined));
+    pool->worker_task_storage = calloc(
+        task_slot_count,
+        sizeof(*pool->worker_task_storage)
+    );
 
     if (pool->threads == NULL || pool->worker_args == NULL ||
-        pool->thread_joined == NULL) {
+        pool->thread_joined == NULL || pool->worker_task_storage == NULL) {
+        free(pool->worker_task_storage);
         free(pool->thread_joined);
         free(pool->worker_args);
         free(pool->threads);
@@ -188,6 +233,7 @@ worker_pool_status_t worker_pool_create(
     }
 
     if (pthread_mutex_init(&pool->state_mutex, NULL) != 0) {
+        free(pool->worker_task_storage);
         free(pool->thread_joined);
         free(pool->worker_args);
         free(pool->threads);
@@ -202,6 +248,7 @@ worker_pool_status_t worker_pool_create(
 
     if (queue_status != TASK_QUEUE_OK) {
         (void)pthread_mutex_destroy(&pool->state_mutex);
+        free(pool->worker_task_storage);
         free(pool->thread_joined);
         free(pool->worker_args);
         free(pool->threads);
@@ -210,20 +257,49 @@ worker_pool_status_t worker_pool_create(
     }
 
     pool->worker_count = worker_count;
+    pool->batch_size = batch_size;
+    pool->batch_enabled = true;
     pool->process_fn = process_fn;
     pool->context = context;
     pool->state = POOL_STATE_CREATED;
     pool->start_attempted = false;
-    pool->threads_created = 0;
+    pool->threads_created = 0U;
     atomic_init(&pool->worker_error, WORKER_POOL_OK);
 
-    for (size_t i = 0; i < worker_count; ++i) {
+    for (size_t i = 0U; i < worker_count; i++) {
         pool->worker_args[i].pool = pool;
         pool->worker_args[i].worker_id = i;
+        pool->worker_args[i].task_batch =
+            &pool->worker_task_storage[i * batch_size];
     }
 
     *pool_out = pool;
     return WORKER_POOL_OK;
+}
+
+worker_pool_status_t worker_pool_create(
+    size_t worker_count,
+    size_t queue_capacity,
+    worker_pool_process_fn process_fn,
+    void *context,
+    worker_pool_t **pool_out
+)
+{
+    worker_pool_status_t status = worker_pool_create_with_batch_size(
+        worker_count,
+        queue_capacity,
+        1U,
+        process_fn,
+        context,
+        pool_out
+    );
+
+    if (status == WORKER_POOL_OK) {
+        /* Preserve the original single-task queue path for compatibility. */
+        (*pool_out)->batch_enabled = false;
+    }
+
+    return status;
 }
 
 worker_pool_status_t worker_pool_start(worker_pool_t *pool)
@@ -292,6 +368,56 @@ worker_pool_status_t worker_pool_start(worker_pool_t *pool)
     }
 
     return set_pool_state(pool, POOL_STATE_RUNNING);
+}
+
+worker_pool_status_t worker_pool_submit_batch(
+    worker_pool_t *pool,
+    log_task_t *const *tasks,
+    size_t task_count,
+    size_t *submitted_count_out
+)
+{
+    if (submitted_count_out == NULL) {
+        return WORKER_POOL_INVALID_ARGUMENT;
+    }
+
+    *submitted_count_out = 0U;
+
+    if (pool == NULL || tasks == NULL || task_count == 0U) {
+        return WORKER_POOL_INVALID_ARGUMENT;
+    }
+
+    /* Validate all pointers before the queue can take ownership of any task. */
+    for (size_t i = 0U; i < task_count; i++) {
+        if (tasks[i] == NULL) {
+            return WORKER_POOL_INVALID_ARGUMENT;
+        }
+    }
+
+    if (pthread_mutex_lock(&pool->state_mutex) != 0) {
+        return WORKER_POOL_SYNC_ERROR;
+    }
+
+    pool_state_t state = pool->state;
+
+    if (pthread_mutex_unlock(&pool->state_mutex) != 0) {
+        return WORKER_POOL_SYNC_ERROR;
+    }
+
+    if (state == POOL_STATE_CREATED || state == POOL_STATE_STARTING) {
+        return WORKER_POOL_NOT_STARTED;
+    }
+
+    if (state != POOL_STATE_RUNNING) {
+        return WORKER_POOL_CLOSED;
+    }
+
+    return map_queue_status(task_queue_push_batch(
+        pool->queue,
+        tasks,
+        task_count,
+        submitted_count_out
+    ));
 }
 
 worker_pool_status_t worker_pool_submit(
@@ -402,19 +528,17 @@ worker_pool_status_t worker_pool_destroy(worker_pool_t *pool)
             return map_queue_status(close_status);
         }
 
-        task_queue_status_t destroy_status = task_queue_destroy(pool->queue);
-        if (destroy_status != TASK_QUEUE_OK) {
-            return map_queue_status(destroy_status);
+        task_queue_status_t queue_status = task_queue_destroy(pool->queue);
+        if (queue_status != TASK_QUEUE_OK) {
+            return map_queue_status(queue_status);
         }
-
-        /* Keep destruction retryable if mutex destruction unexpectedly fails. */
-        pool->queue = NULL;
     }
 
     if (pthread_mutex_destroy(&pool->state_mutex) != 0) {
         return WORKER_POOL_SYNC_ERROR;
     }
 
+    free(pool->worker_task_storage);
     free(pool->thread_joined);
     free(pool->worker_args);
     free(pool->threads);

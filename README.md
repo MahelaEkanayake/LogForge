@@ -67,7 +67,7 @@ count, with alphabetical service-name ordering for ties. Parallel record output
 is not guaranteed to follow input order. See [the CLI design](docs/design/cli.md) for the full interface
 and exit-status contract.
 
-The repository includes an eight-record example at `data/sample.log`. High-cardinality sequential and parallel statistics validation is available with `make test-cardinality`; see the [M6.3.6 test plan](docs/testing/high_cardinality_test_plan.md).
+The repository includes an eight-record example at `data/sample.log`. Batch-enabled processor regression coverage is included in `make test`, `make test-sanitize`, and `make test-tsan`; see `docs/testing/batched_processor_test_plan.md`. High-cardinality sequential and parallel statistics validation is available with `make test-cardinality`; see the [M6.3.6 test plan](docs/testing/high_cardinality_test_plan.md).
 
 ## Technology
 
@@ -150,7 +150,7 @@ The callback borrows the task pointer and must not free or retain it after retur
 
 ### M5 — Sequential and parallel processing engine with CLI
 
-M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. The processor reports lines read, accepted records, completed callbacks, malformed records, aggregate severity totals, and aggregate per-service totals. `log_processor_result_t` owns its service table and must be released with `log_processor_result_destroy()`. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. M5.5 connects the processor to the application CLI.
+M5 provides `log_processor_run_sequential()` and `log_processor_run_parallel()`. Both modes consume records through the M2 reader and invoke a caller-supplied callback. Parallel mode uses the M4 worker pool and its bounded queue, including backpressure and graceful draining of accepted tasks. M8.5.4 adds `log_processor_run_parallel_batched()` as a separate batch-enabled execution path; it collects producer tasks and submits queue batches while the original single-task API remains available. The processor reports lines read, accepted records, completed callbacks, malformed records, aggregate severity totals, and aggregate per-service totals. `log_processor_result_t` owns its service table and must be released with `log_processor_result_destroy()`. Its callback context must remain valid until the processing call returns; cleanup retries a failed worker-pool shutdown a bounded number of times and fails fast if safe worker termination cannot be established. M5.4 includes deterministic tests for reader I/O errors, submission ownership, worker failures, allocation failures across processor initialization, accepted-task draining, and error precedence when producer and worker failures overlap. M5.5 connects the processor to the application CLI.
 
 ### M6 — Per-worker statistics, service aggregation, and error ranking (completed)
 
@@ -237,7 +237,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 | M5 | Sequential and parallel processing engine, ownership, error-path regression, and CLI | Completed and tested |
 | M6 | Per-worker severity and per-service statistics, aggregation, high-cardinality validation, and top error-prone service ranking | Completed (M6.1–M6.4) |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
-| M8 | Benchmarking and performance analysis | Planned |
+| M8 | Benchmarking and performance analysis, including batch optimization | In progress (M8.1–M8.5.4) |
 | M9 | Release workflow and complete engineering documentation | Planned |
 
 ## Engineering workflow
@@ -252,4 +252,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/parallel processing engine, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output and benchmarking remain future work.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/single-task parallel processor, batch-enabled parallel processor, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output remains future work. End-to-end batching performance comparisons are the next M8.5.5 task; no speedup is claimed yet.

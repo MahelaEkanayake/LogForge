@@ -5,7 +5,8 @@
 This test validates the service-statistics implementation when a single input
 contains thousands of distinct service names. It exercises repeated hash-table
 growth, service lookup after growth, worker-local table aggregation, and result
-ownership through the public sequential and parallel processor APIs.
+ownership through the public sequential, original single-task parallel, and batch-enabled
+parallel processor APIs.
 
 The test is a correctness and stress regression. It does not establish a
 throughput target or compare performance across implementations; systematic
@@ -24,7 +25,7 @@ through these Makefile targets:
 | `make test-tsan` | Run the test with ThreadSanitizer. |
 
 The fixture is generated in a temporary file at test runtime and removed after
-both processing runs complete.
+all three processing runs complete.
 
 ## 3. Input profile
 
@@ -36,13 +37,14 @@ The deterministic input contains:
 - 4,224 valid records in total;
 - an even distribution across DEBUG, INFO, WARNING, and ERROR.
 
-The parallel run uses four workers and a bounded queue capacity of 17. This
-exercises aggregation of worker-local tables while maintaining a queue capacity
-smaller than the total input size.
+Both parallel runs use four workers and a bounded queue capacity of 17. The
+batch-enabled run uses a batch size of eight. This exercises aggregation of
+worker-local tables while maintaining a queue capacity smaller than the total
+input size.
 
 ## 4. Assertions
 
-Both sequential and parallel runs verify:
+Sequential, single-task parallel, and batch-enabled parallel runs verify:
 
 - all 4,224 lines are read, accepted, and processed;
 - no records are classified as malformed;
@@ -55,7 +57,8 @@ Both sequential and parallel runs verify:
 - the callback count matches the processor's completed-record count;
 - the result-owned service table is destroyed after validation.
 
-The test also checks that sequential and parallel aggregate totals agree.
+The test also checks that both parallel aggregate summaries match the
+sequential aggregate totals.
 
 ## 5. Commands
 
@@ -74,7 +77,7 @@ make test-tsan
 Passing this test demonstrates correctness for the selected high-cardinality
 input profile, including repeated resizing, lookup of retained entries, the
 75% table load-factor invariant, and aggregation of service statistics across
-the parallel worker model. It does
+both single-task and batch-enabled parallel worker models. It does
 not prove correctness for every possible input size or eliminate the need for
 separate allocation-failure tests. It also does not make a performance claim;
 wall-clock thresholds are intentionally excluded to keep the test deterministic

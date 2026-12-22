@@ -126,7 +126,8 @@ log_processor_status_t log_processor_run_sequential(
  * The result structure is initialized before processing. Partial results,
  * including severity and service statistics, remain available on failure.
  *
- * records_accepted counts successful queue submissions.
+ * records_accepted counts individual tasks successfully transferred to the
+ * worker pool (including tasks transferred as part of a batch).
  * records_processed counts completed callbacks. aggregate_stats contains
  * per-severity totals for callbacks that were successfully recorded.
  * service_stats owns the merged per-service statistics and must be destroyed
@@ -136,6 +137,29 @@ log_processor_status_t log_processor_run_parallel(
     const char *path,
     size_t worker_count,
     size_t queue_capacity,
+    log_processor_callback_fn process_fn,
+    void *context,
+    log_processor_result_t *result_out
+);
+
+/*
+ * Processes a log file using a batch-enabled worker pool.
+ *
+ * batch_size is the maximum number of tasks collected by the producer before
+ * submission and the maximum number of tasks retrieved by each worker in one
+ * queue operation. It must be greater than zero and no larger than
+ * queue_capacity. The producer submits a final partial batch at EOF and also
+ * attempts to submit already-read tasks before reporting a fatal reader error.
+ *
+ * All callback, result ownership, error-priority, and graceful-shutdown rules
+ * are the same as log_processor_run_parallel(). The original parallel API
+ * remains a single-task submission path.
+ */
+log_processor_status_t log_processor_run_parallel_batched(
+    const char *path,
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
     log_processor_callback_fn process_fn,
     void *context,
     log_processor_result_t *result_out

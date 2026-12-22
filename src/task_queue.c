@@ -193,6 +193,69 @@ task_queue_status_t task_queue_push(
     return TASK_QUEUE_OK;
 }
 
+task_queue_status_t task_queue_push_batch(
+    task_queue_t *queue,
+    log_task_t *const *tasks,
+    size_t task_count,
+    size_t *submitted_count_out)
+{
+    if (submitted_count_out == NULL) {
+        return TASK_QUEUE_INVALID_ARGUMENT;
+    }
+
+    *submitted_count_out = 0U;
+
+    if (queue == NULL || tasks == NULL || task_count == 0U) {
+        return TASK_QUEUE_INVALID_ARGUMENT;
+    }
+
+    /* Validate the complete input before changing queue ownership. */
+    for (size_t i = 0U; i < task_count; i++) {
+        if (tasks[i] == NULL) {
+            return TASK_QUEUE_INVALID_ARGUMENT;
+        }
+    }
+
+    int result = pthread_mutex_lock(&queue->mutex);
+    if (result != 0) {
+        return TASK_QUEUE_SYNC_ERROR;
+    }
+
+    while (queue->count == queue->capacity && !queue->closed) {
+        result = pthread_cond_wait(&queue->not_full, &queue->mutex);
+        if (result != 0) {
+            unlock_or_abort(&queue->mutex);
+            return TASK_QUEUE_SYNC_ERROR;
+        }
+    }
+
+    if (queue->closed) {
+        unlock_or_abort(&queue->mutex);
+        return TASK_QUEUE_CLOSED;
+    }
+
+    size_t available = queue->capacity - queue->count;
+    size_t submitted = task_count < available ? task_count : available;
+
+    for (size_t i = 0U; i < submitted; i++) {
+        queue->buffer[queue->tail] = tasks[i];
+        queue->tail = (queue->tail + 1U) % queue->capacity;
+    }
+
+    queue->count += submitted;
+    *submitted_count_out = submitted;
+
+    if (submitted == 1U) {
+        signal_or_abort(&queue->not_empty);
+    } else {
+        /* Wake enough consumers to make progress on the inserted batch. */
+        broadcast_or_abort(&queue->not_empty);
+    }
+
+    unlock_or_abort(&queue->mutex);
+    return TASK_QUEUE_OK;
+}
+
 task_queue_status_t task_queue_try_pop(
     task_queue_t *queue,
     log_task_t **task_out)
@@ -273,6 +336,69 @@ task_queue_status_t task_queue_pop(
 
     *task_out = task;
     signal_or_abort(&queue->not_full);
+    unlock_or_abort(&queue->mutex);
+    return TASK_QUEUE_OK;
+}
+
+task_queue_status_t task_queue_pop_batch(
+    task_queue_t *queue,
+    log_task_t **tasks_out,
+    size_t max_count,
+    size_t *popped_count_out)
+{
+    if (popped_count_out == NULL) {
+        return TASK_QUEUE_INVALID_ARGUMENT;
+    }
+
+    *popped_count_out = 0U;
+
+    if (queue == NULL || tasks_out == NULL || max_count == 0U) {
+        return TASK_QUEUE_INVALID_ARGUMENT;
+    }
+
+    /* Do not overwrite pointers that may already be owned by the caller. */
+    for (size_t i = 0U; i < max_count; i++) {
+        if (tasks_out[i] != NULL) {
+            return TASK_QUEUE_OUTPUT_NOT_EMPTY;
+        }
+    }
+
+    int result = pthread_mutex_lock(&queue->mutex);
+    if (result != 0) {
+        return TASK_QUEUE_SYNC_ERROR;
+    }
+
+    while (queue->count == 0U && !queue->closed) {
+        result = pthread_cond_wait(&queue->not_empty, &queue->mutex);
+        if (result != 0) {
+            unlock_or_abort(&queue->mutex);
+            return TASK_QUEUE_SYNC_ERROR;
+        }
+    }
+
+    if (queue->count == 0U && queue->closed) {
+        unlock_or_abort(&queue->mutex);
+        return TASK_QUEUE_CLOSED;
+    }
+
+    size_t popped = max_count < queue->count ? max_count : queue->count;
+
+    for (size_t i = 0U; i < popped; i++) {
+        tasks_out[i] = queue->buffer[queue->head];
+        queue->buffer[queue->head] = NULL;
+        queue->head = (queue->head + 1U) % queue->capacity;
+    }
+
+    queue->count -= popped;
+    *popped_count_out = popped;
+
+    if (popped == 1U) {
+        signal_or_abort(&queue->not_full);
+    } else {
+        /* Several slots became free; wake all blocked producers to recheck. */
+        broadcast_or_abort(&queue->not_full);
+    }
+
     unlock_or_abort(&queue->mutex);
     return TASK_QUEUE_OK;
 }

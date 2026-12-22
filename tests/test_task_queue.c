@@ -509,6 +509,290 @@ static void test_close_wakes_waiting_producer_and_drains_queue(void)
     printf("[PASS] Closing queue wakes producer and preserves drain behaviour\n");
 }
 
+/* -------------------------------------------------------------------------
+ * Batch operation thread arguments
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    task_queue_t *queue;
+    start_gate_t *gate;
+    log_task_t **tasks;
+    size_t task_count;
+    size_t submitted_count;
+    task_queue_status_t status;
+    atomic_bool finished;
+} blocking_batch_push_args_t;
+
+typedef struct {
+    task_queue_t *queue;
+    start_gate_t *gate;
+    log_task_t **tasks;
+    size_t max_count;
+    size_t popped_count;
+    task_queue_status_t status;
+    atomic_bool finished;
+} blocking_batch_pop_args_t;
+
+static void *blocking_batch_push_thread(void *argument)
+{
+    blocking_batch_push_args_t *args = argument;
+
+    start_gate_signal(args->gate);
+    args->status = task_queue_push_batch(
+        args->queue,
+        args->tasks,
+        args->task_count,
+        &args->submitted_count
+    );
+    atomic_store(&args->finished, true);
+    return NULL;
+}
+
+static void *blocking_batch_pop_thread(void *argument)
+{
+    blocking_batch_pop_args_t *args = argument;
+
+    start_gate_signal(args->gate);
+    args->status = task_queue_pop_batch(
+        args->queue,
+        args->tasks,
+        args->max_count,
+        &args->popped_count
+    );
+    atomic_store(&args->finished, true);
+    return NULL;
+}
+
+/* -------------------------------------------------------------------------
+ * Test 9: batch validation, partial progress, FIFO and output ownership
+ * ------------------------------------------------------------------------- */
+
+static void test_batch_validation_partial_progress_and_fifo(void)
+{
+    task_queue_t *queue = NULL;
+    assert(task_queue_create(3, &queue) == TASK_QUEUE_OK);
+
+    log_task_t *tasks[4] = {
+        make_task("batch A"),
+        make_task("batch B"),
+        NULL,
+        make_task("batch D")
+    };
+    size_t submitted = 99U;
+
+    assert(task_queue_push_batch(queue, tasks, 4U, &submitted) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+    assert(submitted == 0U);
+    assert(get_queue_size(queue) == 0U);
+
+    /* Invalid input is rejected before any pointer transfers ownership. */
+    expect_message(tasks[0], "batch A");
+    expect_message(tasks[1], "batch B");
+    expect_message(tasks[3], "batch D");
+    destroy_log_task(tasks[2]);
+    tasks[2] = make_task("batch C");
+
+    assert(task_queue_push_batch(NULL, tasks, 4U, &submitted) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+    assert(task_queue_push_batch(queue, NULL, 4U, &submitted) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+    assert(task_queue_push_batch(queue, tasks, 0U, &submitted) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+    assert(task_queue_push_batch(queue, tasks, 4U, NULL) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+
+    assert(task_queue_push_batch(queue, tasks, 4U, &submitted) ==
+           TASK_QUEUE_OK);
+    assert(submitted == 3U);
+    assert(get_queue_size(queue) == 3U);
+
+    /* The fourth entry was not accepted and is still caller-owned. */
+    expect_message(tasks[3], "batch D");
+
+    log_task_t *out[5] = {NULL, NULL, NULL, NULL, NULL};
+    size_t popped = 99U;
+    assert(task_queue_pop_batch(queue, out, 0U, &popped) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+    assert(popped == 0U);
+    assert(task_queue_pop_batch(queue, NULL, 5U, &popped) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+    assert(task_queue_pop_batch(queue, out, 5U, NULL) ==
+           TASK_QUEUE_INVALID_ARGUMENT);
+
+    log_task_t *sentinel = make_task("output must remain untouched");
+    out[2] = sentinel;
+    assert(task_queue_pop_batch(queue, out, 5U, &popped) ==
+           TASK_QUEUE_OUTPUT_NOT_EMPTY);
+    assert(popped == 0U);
+    assert(out[2] == sentinel);
+    out[2] = NULL;
+    destroy_log_task(sentinel);
+
+    assert(task_queue_pop_batch(queue, out, 2U, &popped) == TASK_QUEUE_OK);
+    assert(popped == 2U);
+    expect_message(out[0], "batch A");
+    expect_message(out[1], "batch B");
+    destroy_log_task(out[0]);
+    destroy_log_task(out[1]);
+
+    log_task_t *remaining[] = {tasks[3], make_task("batch E")};
+    assert(task_queue_push_batch(queue, remaining, 2U, &submitted) ==
+           TASK_QUEUE_OK);
+    assert(submitted == 2U);
+
+    memset(out, 0, sizeof(out));
+    assert(task_queue_pop_batch(queue, out, 5U, &popped) == TASK_QUEUE_OK);
+    assert(popped == 3U);
+    expect_message(out[0], "batch C");
+    expect_message(out[1], "batch D");
+    expect_message(out[2], "batch E");
+
+    for (size_t i = 0U; i < popped; i++) {
+        destroy_log_task(out[i]);
+    }
+
+    assert(get_queue_size(queue) == 0U);
+    assert(task_queue_close(queue) == TASK_QUEUE_OK);
+
+    log_task_t *rejected_batch[] = {make_task("caller retains after batch close")};
+    submitted = 99U;
+    assert(task_queue_push_batch(queue, rejected_batch, 1U, &submitted) ==
+           TASK_QUEUE_CLOSED);
+    assert(submitted == 0U);
+    expect_message(rejected_batch[0], "caller retains after batch close");
+    destroy_log_task(rejected_batch[0]);
+
+    memset(out, 0, sizeof(out));
+    assert(task_queue_pop_batch(queue, out, 5U, &popped) == TASK_QUEUE_CLOSED);
+    assert(popped == 0U);
+
+    assert(task_queue_destroy(queue) == TASK_QUEUE_OK);
+    printf("[PASS] Batch validation, partial progress, FIFO and ownership\n");
+}
+
+/* -------------------------------------------------------------------------
+ * Test 10: batch insertion blocks and reports partial progress on wakeup
+ * ------------------------------------------------------------------------- */
+
+static void test_blocking_batch_push_partial_progress(void)
+{
+    task_queue_t *queue = NULL;
+    assert(task_queue_create(2U, &queue) == TASK_QUEUE_OK);
+
+    log_task_t *first = make_task("existing A");
+    log_task_t *second = make_task("existing B");
+    assert(task_queue_try_push(queue, first) == TASK_QUEUE_OK);
+    assert(task_queue_try_push(queue, second) == TASK_QUEUE_OK);
+
+    log_task_t *batch[] = {
+        make_task("new C"),
+        make_task("new D")
+    };
+
+    start_gate_t gate;
+    start_gate_init(&gate);
+    blocking_batch_push_args_t args = {
+        .queue = queue,
+        .gate = &gate,
+        .tasks = batch,
+        .task_count = 2U,
+        .submitted_count = 99U,
+        .status = TASK_QUEUE_SYNC_ERROR
+    };
+    atomic_init(&args.finished, false);
+
+    pthread_t producer;
+    assert(pthread_create(&producer, NULL, blocking_batch_push_thread, &args) == 0);
+    start_gate_wait(&gate);
+    pause_briefly();
+    assert(!atomic_load(&args.finished));
+
+    log_task_t *out = NULL;
+    assert(task_queue_try_pop(queue, &out) == TASK_QUEUE_OK);
+    expect_message(out, "existing A");
+    destroy_log_task(out);
+
+    assert(pthread_join(producer, NULL) == 0);
+    assert(args.status == TASK_QUEUE_OK);
+    assert(args.submitted_count == 1U);
+    assert(get_queue_size(queue) == 2U);
+
+    /* Only batch[0] transferred; batch[1] stays with this caller. */
+    expect_message(batch[1], "new D");
+    destroy_log_task(batch[1]);
+
+    log_task_t *remaining[2] = {NULL, NULL};
+    size_t popped = 0U;
+    assert(task_queue_pop_batch(queue, remaining, 2U, &popped) == TASK_QUEUE_OK);
+    assert(popped == 2U);
+    expect_message(remaining[0], "existing B");
+    expect_message(remaining[1], "new C");
+    destroy_log_task(remaining[0]);
+    destroy_log_task(remaining[1]);
+
+    assert(task_queue_close(queue) == TASK_QUEUE_OK);
+    assert(task_queue_destroy(queue) == TASK_QUEUE_OK);
+    start_gate_destroy(&gate);
+
+    printf("[PASS] Blocking batch insertion returns exact partial progress\n");
+}
+
+/* -------------------------------------------------------------------------
+ * Test 11: batch removal blocks and wakes when multiple tasks arrive
+ * ------------------------------------------------------------------------- */
+
+static void test_blocking_batch_pop_wakes_for_available_tasks(void)
+{
+    task_queue_t *queue = NULL;
+    assert(task_queue_create(4U, &queue) == TASK_QUEUE_OK);
+
+    start_gate_t gate;
+    start_gate_init(&gate);
+
+    log_task_t *received[4] = {NULL, NULL, NULL, NULL};
+    blocking_batch_pop_args_t args = {
+        .queue = queue,
+        .gate = &gate,
+        .tasks = received,
+        .max_count = 4U,
+        .popped_count = 99U,
+        .status = TASK_QUEUE_SYNC_ERROR
+    };
+    atomic_init(&args.finished, false);
+
+    pthread_t consumer;
+    assert(pthread_create(&consumer, NULL, blocking_batch_pop_thread, &args) == 0);
+    start_gate_wait(&gate);
+    pause_briefly();
+    assert(!atomic_load(&args.finished));
+
+    log_task_t *batch[] = {
+        make_task("pop A"),
+        make_task("pop B"),
+        make_task("pop C")
+    };
+    size_t submitted = 0U;
+    assert(task_queue_push_batch(queue, batch, 3U, &submitted) == TASK_QUEUE_OK);
+    assert(submitted == 3U);
+
+    assert(pthread_join(consumer, NULL) == 0);
+    assert(args.status == TASK_QUEUE_OK);
+    assert(args.popped_count == 3U);
+    expect_message(received[0], "pop A");
+    expect_message(received[1], "pop B");
+    expect_message(received[2], "pop C");
+
+    for (size_t i = 0U; i < args.popped_count; i++) {
+        destroy_log_task(received[i]);
+    }
+
+    assert(task_queue_close(queue) == TASK_QUEUE_OK);
+    assert(task_queue_destroy(queue) == TASK_QUEUE_OK);
+    start_gate_destroy(&gate);
+
+    printf("[PASS] Blocking batch removal wakes for available tasks\n");
+}
+
 int main(void)
 {
     test_create_and_invalid_arguments();
@@ -519,6 +803,9 @@ int main(void)
     test_blocking_push_wakes_when_space_available();
     test_close_wakes_waiting_consumer();
     test_close_wakes_waiting_producer_and_drains_queue();
+    test_batch_validation_partial_progress_and_fifo();
+    test_blocking_batch_push_partial_progress();
+    test_blocking_batch_pop_wakes_for_available_tasks();
 
     printf("\nAll task queue tests passed.\n");
     return 0;

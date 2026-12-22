@@ -24,8 +24,8 @@ typedef struct worker_pool worker_pool_t;
  *   [0, worker_count).
  *
  * context:
- *   A borrowed pointer supplied to worker_pool_create(). It may be NULL and
- *   is shared by all workers. The caller must keep the referenced context
+ *   A borrowed pointer supplied to either pool creation function. It may be
+ *   NULL and is shared by all workers. The caller must keep the referenced context
  *   valid until worker_pool_shutdown() has completed and all submissions have
  *   returned. The caller must synchronize concurrent access to shared data.
  *
@@ -75,6 +75,26 @@ worker_pool_status_t worker_pool_create(
 );
 
 /*
+ * Creates a batch-enabled worker pool.
+ *
+ * batch_size is the maximum number of tasks each worker removes from the
+ * queue in one operation. It must be greater than zero and no larger than
+ * queue_capacity. Each worker receives a preallocated task-pointer array of
+ * this size, so workers do not allocate memory for each queue batch.
+ *
+ * worker_count, queue_capacity, batch_size, process_fn and pool_out follow
+ * the same validation and ownership rules as worker_pool_create().
+ */
+worker_pool_status_t worker_pool_create_with_batch_size(
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
+    worker_pool_process_fn process_fn,
+    void *context,
+    worker_pool_t **pool_out
+);
+
+/*
  * Starts the worker threads. May be called only once after successful
  * creation. A repeated call, or a call after shutdown, returns
  * WORKER_POOL_ALREADY_STARTED.
@@ -102,6 +122,24 @@ worker_pool_status_t worker_pool_start(worker_pool_t *pool);
 worker_pool_status_t worker_pool_submit(
     worker_pool_t *pool,
     log_task_t *task
+);
+
+/*
+ * Submits a batch of tasks. The operation blocks only while the queue is full;
+ * once at least one slot is available, it inserts as many leading tasks as
+ * currently fit and returns. submitted_count_out is set to the number
+ * accepted (zero on failure). Ownership of the first N tasks transfers to the
+ * pool; the caller retains ownership of all remaining tasks.
+ *
+ * tasks must contain task_count non-NULL, distinct pointers, and
+ * task_count must be greater than zero. submitted_count_out must be non-NULL.
+ * The pool must be running.
+ */
+worker_pool_status_t worker_pool_submit_batch(
+    worker_pool_t *pool,
+    log_task_t *const *tasks,
+    size_t task_count,
+    size_t *submitted_count_out
 );
 
 /*

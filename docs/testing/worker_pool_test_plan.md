@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-This plan records the verification performed for the M4 worker-pool implementation. It covers normal lifecycle behavior, task ownership, concurrent execution, shutdown, and selected failure paths.
+This plan records the verification performed for the M4 worker-pool implementation and its M8.5.3 batch extension. It covers normal lifecycle behavior, task ownership, concurrent execution, shutdown, and selected failure paths.
 
 ## 2. Test programs
 
@@ -10,6 +10,7 @@ This plan records the verification performed for the M4 worker-pool implementati
 |---|---|
 | `tests/test_worker_pool.c` | API validation, ownership, multiple workers, worker IDs, graceful drain, idle shutdown, and never-started shutdown. |
 | `tests/test_worker_pool_advanced.c` | Shutdown of a blocked producer and rollback after injected `pthread_create()` failures. |
+| `tests/test_worker_pool_batch.c` | Batch API validation, partial ownership transfer, concurrent worker participation and shutdown draining. |
 
 The advanced test uses GNU linker wrapping (`-Wl,--wrap`) for `pthread_create()` and `pthread_cond_wait()`. This injects deterministic thread-creation failures and observes the producer entering the full-queue wait without adding test-only hooks to the production API.
 
@@ -51,7 +52,18 @@ The advanced test uses GNU linker wrapping (`-Wl,--wrap`) for `pthread_create()`
 - Verify the blocked submission returns `WORKER_POOL_CLOSED` and the producer retains and destroys its task.
 - Release the callback and verify shutdown joins the worker after both previously accepted tasks have been processed.
 
-### 3.5 Partial thread-creation failure
+### 3.5 Batch-enabled worker-pool behavior
+
+- Reject a zero batch size and a batch size larger than queue capacity.
+- Verify a batch submission before start reports zero accepted tasks and leaves ownership with the caller.
+- Reject a batch containing a NULL task before any task is accepted.
+- Hold the only worker in a callback, submit a batch larger than the available queue capacity, and verify the reported accepted count equals the available slots.
+- Verify the caller destroys only the unaccepted suffix, while the pool processes and destroys the accepted prefix exactly once.
+- Verify submission after shutdown returns `WORKER_POOL_CLOSED` with an accepted count of zero.
+- Submit enough work to a three-worker batch-enabled pool and use a callback barrier to verify all workers participate.
+- Verify shutdown drains all accepted batched work before returning.
+
+### 3.6 Partial thread-creation failure
 
 Use the linker wrapper to force `pthread_create()` to return `EAGAIN`:
 
@@ -84,11 +96,13 @@ The reported local run completed successfully:
 | M1–M3 regression tests | PASS |
 | Standard worker-pool tests | PASS |
 | Advanced worker-pool tests | PASS |
+| Batch worker-pool tests | PASS |
 | AddressSanitizer and leak detection | PASS |
 | UndefinedBehaviorSanitizer | PASS |
 | ThreadSanitizer queue test | PASS |
 | ThreadSanitizer worker-pool tests | PASS |
 | ThreadSanitizer advanced worker-pool tests | PASS |
+| ThreadSanitizer batch worker-pool tests | PASS |
 
 The advanced tests specifically passed for blocked-producer wakeup during shutdown, failure on the first thread creation, and failure after one worker had already been created.
 

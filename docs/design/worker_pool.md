@@ -12,6 +12,7 @@ The worker pool builds on the M3 task queue rather than implementing another que
                  Application / Producer
                           |
                           | worker_pool_submit(task)
+                          | or worker_pool_submit_batch(tasks)
                           v
                 +---------------------+
                 |     Worker Pool     |
@@ -31,17 +32,21 @@ The worker pool builds on the M3 task queue rather than implementing another que
                   task     task     task
 ```
 
-The application creates the pool with a worker count, queue capacity, callback and optional context. Creation allocates resources but does not create threads. `worker_pool_start()` creates the worker threads.
+The application creates the pool with a worker count, queue capacity, callback and optional context. Batch-enabled creation also specifies a maximum worker batch size. Creation allocates resources but does not create threads. `worker_pool_start()` creates the worker threads.
 
-Each worker repeatedly calls the M3 blocking `task_queue_pop()`. A successful pop transfers task ownership from the queue to that worker. The worker invokes the callback and then destroys the task. A closed-and-empty queue causes the worker to exit.
+A pool created by `worker_pool_create_with_batch_size()` has each worker repeatedly call the M8.5.2 blocking `task_queue_pop_batch()`. A successful pop transfers one or more task pointers from the queue to that worker. The worker invokes the existing callback once per task and destroys each task after its callback returns. A closed-and-empty queue causes the worker to exit. The queue batch operation removes only tasks currently available; it never waits to fill the requested batch.
+
+The compatibility API `worker_pool_create()` retains the original single-task `task_queue_pop()` path. Both paths use the same callback and ownership rules. Each worker has a dedicated, preallocated task-pointer array sized to the configured batch size; the batch-enabled path reuses this storage rather than allocating a new pointer array for each batch.
 
 ## 3. Public API
 
 The public interface is declared in `include/worker_pool.h`.
 
-- `worker_pool_create()` validates arguments, allocates thread metadata, initializes the lifecycle mutex and creates the bounded task queue.
+- `worker_pool_create()` creates a compatibility pool with a batch size of one.
+- `worker_pool_create_with_batch_size()` creates a pool whose workers remove up to the configured number of currently available tasks per queue operation. `batch_size` must be in the range `[1, queue_capacity]`.
 - `worker_pool_start()` creates the configured number of POSIX threads.
-- `worker_pool_submit()` submits a task using the queue's blocking push operation.
+- `worker_pool_submit()` submits one task and preserves the original ownership contract.
+- `worker_pool_submit_batch()` submits as many leading tasks as currently fit once at least one queue slot is free. It reports the exact accepted count.
 - `worker_pool_shutdown()` closes the queue, allows accepted work to drain, and joins all successfully created workers.
 - `worker_pool_destroy()` releases resources after the pool was never started or has been successfully stopped.
 
@@ -78,9 +83,10 @@ If thread creation fails during startup, the implementation transitions to shutd
 Each worker has a stable argument record containing:
 
 - a pointer to the owning pool;
-- a worker identifier in the range `[0, worker_count)`.
+- a worker identifier in the range `[0, worker_count)`;
+- a pointer to that worker's private task-batch array.
 
-The argument records are allocated before any thread is created and remain valid until all workers have been joined. This avoids passing the address of a changing loop variable to multiple threads.
+The argument records and all batch arrays are allocated before any thread is created and remain valid until all workers have been joined. This avoids passing the address of a changing loop variable to multiple threads and avoids per-batch scratch-array allocation.
 
 `pthread_create()` starts each worker at the worker routine. The creating thread continues independently. `pthread_join()` is used during shutdown to wait for each created worker to terminate before pool-owned memory is released.
 
@@ -93,18 +99,19 @@ Task ownership follows the queue's M3 contract.
 | Operation result | Owner of `log_task_t` |
 |---|---|
 | `worker_pool_submit()` returns `WORKER_POOL_OK` | Ownership transfers to the pool. A worker eventually owns and destroys the task. |
-| Submission returns any error | Ownership remains with the caller. |
-| Worker successfully pops a task | Ownership transfers from the queue to that worker. |
-| Callback is executing | The worker owns the task; the callback only borrows its pointer. |
-| Callback returns | The worker calls `destroy_log_task()`. |
+| `worker_pool_submit_batch()` accepts N tasks | Ownership of the first N task pointers transfers to the pool; remaining pointers stay caller-owned. |
+| Submission returns an error | Ownership remains with the caller and the accepted count is zero. |
+| Worker successfully pops a batch | Ownership of every returned task transfers from the queue to that worker. |
+| Callback is executing | The worker owns the current task; the callback only borrows its pointer. |
+| Callback returns | The worker calls `destroy_log_task()` and clears that batch-array slot. |
 
-The callback must not free the task or retain its pointer after returning. The application must not access or destroy a task after successful submission.
+The callback must not free a task or retain its pointer after returning. The application must not access or destroy a task after successful submission. Batch inputs must contain non-NULL, distinct task pointers. The implementation validates non-NULL entries before queue insertion; pointer uniqueness is a caller precondition.
 
 ## 7. Backpressure and shutdown
 
-The queue is bounded. When it is full, `worker_pool_submit()` blocks inside `task_queue_push()` until space becomes available or the queue is closed.
+The queue is bounded. When it is full, `worker_pool_submit()` blocks inside `task_queue_push()`. `worker_pool_submit_batch()` blocks only until at least one slot is free, then inserts as many leading tasks as currently fit and returns; it does not wait for the complete input batch to fit. The caller may submit the unaccepted suffix in a later call.
 
-Shutdown closes the queue. Queue closure wakes producers blocked on a full queue; those submissions return `WORKER_POOL_CLOSED` and retain caller ownership of their tasks. Workers continue to drain tasks already accepted by the queue. Once the queue is closed and empty, workers exit and are joined.
+Shutdown closes the queue. Queue closure wakes producers blocked on a full queue; those submissions return `WORKER_POOL_CLOSED` and retain caller ownership of their tasks. Workers continue to drain tasks already accepted by the queue, including a final partial batch. Once the queue is closed and empty, workers exit and are joined.
 
 Shutdown may race with submission. A submission that completes its queue insertion before closure is accepted and drained. A submission that encounters the closed queue fails without transferring ownership. Before destroying the pool, the application must prevent new API calls and ensure all outstanding submissions have returned.
 
@@ -116,7 +123,7 @@ Callbacks must return normally. A callback must not call `worker_pool_shutdown()
 
 ## 9. Synchronization and error reporting
 
-A mutex protects the pool lifecycle state. The task queue uses its own mutex and condition variables for producer-consumer coordination. An atomic status stores the first unexpected queue error observed by a worker. Shutdown joins workers before returning the recorded worker error.
+A mutex protects the pool lifecycle state. The task queue uses its own mutex and condition variables for producer-consumer coordination. A multi-task queue insertion/removal updates several ring-buffer slots per mutex acquisition. The queue broadcasts to the opposite side when a batch changes multiple slots, allowing multiple blocked workers or producers to recheck availability. An atomic status stores the first unexpected queue error observed by a worker. Shutdown joins workers before returning the recorded worker error.
 
 Lifecycle operations (`worker_pool_start()`, `worker_pool_shutdown()`, and `worker_pool_destroy()`) must be externally serialized. The caller must not destroy a pool while another thread is using its pointer.
 

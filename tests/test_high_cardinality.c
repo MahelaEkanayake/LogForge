@@ -195,11 +195,14 @@ int main(void)
     char input_path[sizeof("/tmp/logforge-cardinality-XXXXXX")];
     log_processor_result_t sequential_result = {0};
     log_processor_result_t parallel_result = {0};
+    log_processor_result_t batched_result = {0};
     callback_context_t sequential_context;
     callback_context_t parallel_context;
+    callback_context_t batched_context;
 
     atomic_init(&sequential_context.callback_count, 0U);
     atomic_init(&parallel_context.callback_count, 0U);
+    atomic_init(&batched_context.callback_count, 0U);
 
     create_high_cardinality_input(input_path, sizeof(input_path));
 
@@ -233,8 +236,29 @@ int main(void)
         memory_order_relaxed
     ) == TOTAL_RECORD_COUNT);
 
+    assert(log_processor_run_parallel_batched(
+        input_path,
+        PARALLEL_WORKER_COUNT,
+        PARALLEL_QUEUE_CAPACITY,
+        8U,
+        discard_record,
+        &batched_context,
+        &batched_result
+    ) == LOG_PROCESSOR_OK);
+
+    assert_summary_counts(&batched_result);
+    assert_all_services(&batched_result.service_stats);
+    assert(atomic_load_explicit(
+        &batched_context.callback_count,
+        memory_order_relaxed
+    ) == TOTAL_RECORD_COUNT);
+
     assert(
         parallel_result.aggregate_stats.records_processed ==
+        sequential_result.aggregate_stats.records_processed
+    );
+    assert(
+        batched_result.aggregate_stats.records_processed ==
         sequential_result.aggregate_stats.records_processed
     );
     for (size_t level = 0; level < (size_t)LOG_LEVEL_COUNT; level++) {
@@ -242,15 +266,20 @@ int main(void)
             parallel_result.aggregate_stats.severity_counts[level] ==
             sequential_result.aggregate_stats.severity_counts[level]
         );
+        assert(
+            batched_result.aggregate_stats.severity_counts[level] ==
+            sequential_result.aggregate_stats.severity_counts[level]
+        );
     }
 
     assert(unlink(input_path) == 0);
     log_processor_result_destroy(&sequential_result);
     log_processor_result_destroy(&parallel_result);
+    log_processor_result_destroy(&batched_result);
 
     puts(
-        "[PASS] High-cardinality sequential and parallel processing "
-        "(4096 distinct services, 4224 records)"
+        "[PASS] High-cardinality sequential, single-task parallel, and "
+        "batched parallel processing (4096 distinct services, 4224 records)"
     );
     puts("All high-cardinality tests passed.");
 

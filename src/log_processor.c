@@ -1,4 +1,5 @@
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -313,15 +314,69 @@ static void process_task_on_worker(
 }
 
 /*
- * Parallel processing using the M4 worker pool.
- *
- * The calling thread acts as the producer.
- * Worker threads consume and process submitted tasks.
+ * Submit every task in a producer-owned batch. A successful partial
+ * submission transfers only the accepted prefix; the producer retries the
+ * remaining suffix. On failure, every task that was not accepted is
+ * destroyed here, so callers can safely reset the batch count.
  */
-log_processor_status_t log_processor_run_parallel(
+static log_processor_status_t submit_pending_batch(
+    worker_pool_t *pool,
+    log_task_t **tasks,
+    size_t task_count,
+    log_processor_result_t *result_out
+)
+{
+    size_t offset = 0U;
+
+    while (offset < task_count) {
+        size_t submitted_count = 0U;
+        worker_pool_status_t pool_status = worker_pool_submit_batch(
+            pool,
+            &tasks[offset],
+            task_count - offset,
+            &submitted_count
+        );
+
+        if (submitted_count > task_count - offset) {
+            submitted_count = 0U;
+            pool_status = WORKER_POOL_QUEUE_ERROR;
+        }
+
+        for (size_t i = 0U; i < submitted_count; i++) {
+            tasks[offset + i] = NULL;
+        }
+
+        result_out->records_accepted += submitted_count;
+        offset += submitted_count;
+
+        if (pool_status != WORKER_POOL_OK || submitted_count == 0U) {
+            for (size_t i = offset; i < task_count; i++) {
+                destroy_log_task(tasks[i]);
+                tasks[i] = NULL;
+            }
+
+            if (pool_status == WORKER_POOL_OK) {
+                pool_status = WORKER_POOL_QUEUE_ERROR;
+            }
+
+            return map_worker_pool_status(pool_status);
+        }
+    }
+
+    return LOG_PROCESSOR_OK;
+}
+
+/*
+ * Shared implementation for the original single-task and new batch-enabled
+ * parallel processor entry points. The legacy mode deliberately retains its
+ * original queue calls and producer loop.
+ */
+static log_processor_status_t log_processor_run_parallel_internal(
     const char *path,
     size_t worker_count,
     size_t queue_capacity,
+    size_t batch_size,
+    bool batch_enabled,
     log_processor_callback_fn process_fn,
     void *context,
     log_processor_result_t *result_out
@@ -335,7 +390,9 @@ log_processor_status_t log_processor_run_parallel(
 
     if (path == NULL || path[0] == '\0' ||
         worker_count == 0 || queue_capacity == 0 ||
-        process_fn == NULL) {
+        process_fn == NULL ||
+        (batch_enabled &&
+         (batch_size == 0U || batch_size > queue_capacity))) {
         return LOG_PROCESSOR_INVALID_ARGUMENT;
     }
 
@@ -368,20 +425,49 @@ log_processor_status_t log_processor_run_parallel(
     }
 
     /*
+     * Allocate the producer's pointer array only for the batch-enabled path.
+     * Keeping this out of the legacy path preserves its allocation sequence
+     * and existing fault-injection contracts.
+     */
+    log_task_t **task_batch = NULL;
+
+    if (batch_enabled) {
+        task_batch = calloc(batch_size, sizeof(*task_batch));
+
+        if (task_batch == NULL) {
+            log_reader_close(reader);
+            return LOG_PROCESSOR_NO_MEMORY;
+        }
+    }
+
+    /*
      * Create the worker pool.
      */
     worker_pool_t *pool = NULL;
 
-    worker_pool_status_t pool_status =
-        worker_pool_create(
+    worker_pool_status_t pool_status;
+
+    if (batch_enabled) {
+        pool_status = worker_pool_create_with_batch_size(
+            worker_count,
+            queue_capacity,
+            batch_size,
+            process_task_on_worker,
+            &processor_context,
+            &pool
+        );
+    } else {
+        pool_status = worker_pool_create(
             worker_count,
             queue_capacity,
             process_task_on_worker,
             &processor_context,
             &pool
         );
+    }
 
     if (pool_status != WORKER_POOL_OK) {
+        free(task_batch);
         log_reader_close(reader);
         return map_worker_pool_status(pool_status);
     }
@@ -397,6 +483,7 @@ log_processor_status_t log_processor_run_parallel(
     );
 
     if (processor_context.worker_stats == NULL) {
+        free(task_batch);
         log_reader_close(reader);
 
         worker_pool_status_t cleanup_status =
@@ -416,6 +503,7 @@ log_processor_status_t log_processor_run_parallel(
 
     if (pool_status != WORKER_POOL_OK) {
 
+        free(task_batch);
         log_reader_close(reader);
 
         worker_pool_status_t cleanup_status =
@@ -440,87 +528,148 @@ log_processor_status_t log_processor_run_parallel(
     /*
      * Producer loop.
      *
-     * The calling thread reads records and submits valid tasks.
+     * The legacy path submits one task immediately. The batch path fills a
+     * producer-owned array and submits it when full or at end-of-input.
      */
-    for (;;) {
-        log_task_t *task = NULL;
+    if (!batch_enabled) {
+        for (;;) {
+            log_task_t *task = NULL;
 
-        reader_status = log_reader_next(reader, &task);
+            reader_status = log_reader_next(reader, &task);
 
-        result_out->lines_read =
-            log_reader_line_number(reader);
+            result_out->lines_read =
+                log_reader_line_number(reader);
 
-        switch (reader_status) {
+            switch (reader_status) {
 
-            case LOG_READER_OK:
+                case LOG_READER_OK:
 
-                if (task == NULL) {
-                    processing_status =
-                        LOG_PROCESSOR_READER_ERROR;
+                    if (task == NULL) {
+                        processing_status =
+                            LOG_PROCESSOR_READER_ERROR;
 
+                        goto processing_finished;
+                    }
+
+                    /* Attempt to transfer task ownership to the pool. */
+                    pool_status = worker_pool_submit(pool, task);
+
+                    if (pool_status != WORKER_POOL_OK) {
+                        /* Ownership remains with the producer on failure. */
+                        destroy_log_task(task);
+                        processing_status =
+                            map_worker_pool_status(pool_status);
+                        goto processing_finished;
+                    }
+
+                    /* Ownership has transferred to the worker pool. */
+                    result_out->records_accepted++;
+                    break;
+
+                case LOG_READER_INVALID_RECORD:
+                    result_out->invalid_records++;
+                    break;
+
+                case LOG_READER_EOF:
                     goto processing_finished;
-                }
 
-                /*
-                 * Attempt to transfer task ownership to the pool.
-                 */
-                pool_status = worker_pool_submit(pool, task);
+                case LOG_READER_NO_MEMORY:
+                    processing_status = LOG_PROCESSOR_NO_MEMORY;
+                    goto processing_finished;
 
-                if (pool_status != WORKER_POOL_OK) {
+                case LOG_READER_IO_ERROR:
+                    processing_status = LOG_PROCESSOR_IO_ERROR;
+                    goto processing_finished;
 
-                    /*
-                     * Submission failed, so ownership remains
-                     * with the producer.
-                     */
+                default:
                     destroy_log_task(task);
-
-                    processing_status =
-                        map_worker_pool_status(pool_status);
-
+                    processing_status = LOG_PROCESSOR_READER_ERROR;
                     goto processing_finished;
-                }
+            }
+        }
+    } else {
+        size_t pending_count = 0U;
 
-                /*
-                 * Ownership has transferred to the worker pool.
-                 */
-                result_out->records_accepted++;
+        for (;;) {
+            log_task_t *task = NULL;
 
-                break;
+            reader_status = log_reader_next(reader, &task);
+            result_out->lines_read = log_reader_line_number(reader);
 
+            switch (reader_status) {
+                case LOG_READER_OK:
+                    if (task == NULL) {
+                        /* Preserve already-read work before stopping. */
+                        if (pending_count > 0U) {
+                            (void)submit_pending_batch(
+                                pool, task_batch, pending_count, result_out
+                            );
+                            pending_count = 0U;
+                        }
 
-            case LOG_READER_INVALID_RECORD:
+                        processing_status = LOG_PROCESSOR_READER_ERROR;
+                        goto processing_finished;
+                    }
 
-                result_out->invalid_records++;
+                    task_batch[pending_count++] = task;
 
-                break;
+                    if (pending_count == batch_size) {
+                        processing_status = submit_pending_batch(
+                            pool, task_batch, pending_count, result_out
+                        );
+                        pending_count = 0U;
 
+                        if (processing_status != LOG_PROCESSOR_OK) {
+                            goto processing_finished;
+                        }
+                    }
+                    break;
 
-            case LOG_READER_EOF:
+                case LOG_READER_INVALID_RECORD:
+                    result_out->invalid_records++;
+                    break;
 
-                goto processing_finished;
+                case LOG_READER_EOF:
+                    if (pending_count > 0U) {
+                        processing_status = submit_pending_batch(
+                            pool, task_batch, pending_count, result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    goto processing_finished;
 
+                case LOG_READER_NO_MEMORY:
+                    /* Submit earlier valid records, but preserve reader error. */
+                    if (pending_count > 0U) {
+                        (void)submit_pending_batch(
+                            pool, task_batch, pending_count, result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    processing_status = LOG_PROCESSOR_NO_MEMORY;
+                    goto processing_finished;
 
-            case LOG_READER_NO_MEMORY:
+                case LOG_READER_IO_ERROR:
+                    if (pending_count > 0U) {
+                        (void)submit_pending_batch(
+                            pool, task_batch, pending_count, result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    processing_status = LOG_PROCESSOR_IO_ERROR;
+                    goto processing_finished;
 
-                processing_status = LOG_PROCESSOR_NO_MEMORY;
-
-                goto processing_finished;
-
-
-            case LOG_READER_IO_ERROR:
-
-                processing_status = LOG_PROCESSOR_IO_ERROR;
-
-                goto processing_finished;
-
-
-            default:
-
-                destroy_log_task(task);
-
-                processing_status = LOG_PROCESSOR_READER_ERROR;
-
-                goto processing_finished;
+                default:
+                    destroy_log_task(task);
+                    if (pending_count > 0U) {
+                        (void)submit_pending_batch(
+                            pool, task_batch, pending_count, result_out
+                        );
+                        pending_count = 0U;
+                    }
+                    processing_status = LOG_PROCESSOR_READER_ERROR;
+                    goto processing_finished;
+            }
         }
     }
 
@@ -528,9 +677,12 @@ log_processor_status_t log_processor_run_parallel(
 processing_finished:
 
     /*
-     * Stop the producer first.
+     * Stop the producer first. All submit calls have returned, so the
+     * producer's pointer array is no longer needed by the pool.
      */
     log_reader_close(reader);
+    free(task_batch);
+    task_batch = NULL;
 
     /*
      * Close the queue and wait for all accepted tasks to finish.
@@ -602,4 +754,47 @@ processing_finished:
     }
 
     return LOG_PROCESSOR_OK;
+}
+
+log_processor_status_t log_processor_run_parallel(
+    const char *path,
+    size_t worker_count,
+    size_t queue_capacity,
+    log_processor_callback_fn process_fn,
+    void *context,
+    log_processor_result_t *result_out
+)
+{
+    return log_processor_run_parallel_internal(
+        path,
+        worker_count,
+        queue_capacity,
+        0U,
+        false,
+        process_fn,
+        context,
+        result_out
+    );
+}
+
+log_processor_status_t log_processor_run_parallel_batched(
+    const char *path,
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
+    log_processor_callback_fn process_fn,
+    void *context,
+    log_processor_result_t *result_out
+)
+{
+    return log_processor_run_parallel_internal(
+        path,
+        worker_count,
+        queue_capacity,
+        batch_size,
+        true,
+        process_fn,
+        context,
+        result_out
+    );
 }

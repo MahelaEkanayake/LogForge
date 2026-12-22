@@ -21,13 +21,22 @@ releases it with `log_processor_result_destroy()`.
                  +-------------+-------------+
                  |                           |
                  v                           v
-          Sequential mode              Parallel mode
-                 |                     bounded worker queue
-                 v                           |
-       application callback          +-------+-------+
-                 |                    |       |       |
-                 v                    v       v       v
-             stats[0]              worker0 worker1 workerN
+          Sequential mode             Parallel producer
+                 |                           |
+                 v                 +---------+----------+
+       application callback        |                    |
+                 |                 v                    v
+                 v          single-task submit    batch collection
+             stats[0]                |                    |
+                                     +---------+----------+
+                                               |
+                                               v
+                                       bounded task queue
+                                               |
+                                      +--------+--------+
+                                      |        |        |
+                                      v        v        v
+                                    worker0  worker1  workerN
                                       |       |       |
                                   callback callback callback
                                   adapter  adapter  adapter
@@ -45,9 +54,11 @@ releases it with `log_processor_result_destroy()`.
                                        result-owned summary
 ```
 
-The calling thread reads the file in both modes. Sequential mode invokes the
-application callback directly. Parallel mode submits each valid task to the
-bounded worker pool; workers invoke the callback concurrently.
+The calling thread reads the file in all modes. Sequential mode invokes the
+application callback directly. The original parallel mode submits each valid
+task individually. Batch-enabled parallel mode collects valid tasks into a
+producer-side array and submits batches to a batch-enabled worker pool. Workers
+invoke the callback concurrently in both parallel modes.
 
 ## 3. Public interface
 
@@ -56,7 +67,12 @@ The public interface is declared in `include/log_processor.h`.
 - `log_processor_run_sequential()` reads and processes one task at a time. Its
   callback receives worker ID zero.
 - `log_processor_run_parallel()` reads on the caller thread and submits tasks
-  to a worker pool configured by `worker_count` and `queue_capacity`.
+  individually to a worker pool configured by `worker_count` and
+  `queue_capacity`.
+- `log_processor_run_parallel_batched()` uses the same worker and queue
+  configuration plus a `batch_size` that bounds the producer submission batch
+  and each worker's queue-removal batch. `batch_size` must be in the range
+  `[1, queue_capacity]`.
 - `log_processor_result_t` reports lines read, records accepted, records
   processed, invalid records, `aggregate_stats` (total and per-severity
   counters), and `service_stats` (the merged per-service table).
@@ -90,12 +106,34 @@ Malformed records are counted and skipped. Fatal reader or submission errors
 stop further submissions. Tasks already accepted by the pool are drained by
 graceful shutdown when possible.
 
+### 4.3 Batch-enabled parallel mode
+
+The producer owns each task while collecting it in a pointer array of
+`batch_size` entries. When the array is full, or when EOF is reached, the
+processor calls `worker_pool_submit_batch()`. The worker-pool batch operation
+may accept only a prefix of the requested tasks when the bounded queue has
+limited free space. The processor advances by the returned accepted count and
+retries the remaining suffix. Only accepted tasks transfer to the pool; the
+producer retains and destroys every task that is not accepted.
+
+Each worker removes up to `batch_size` tasks that are currently available. A
+worker does not wait for a batch to become full: it begins processing as soon
+as at least one task is available. Each task is still passed individually to
+the existing callback and is destroyed exactly once after that callback
+returns.
+
+If a fatal reader error occurs while the producer has a partially filled
+batch, the processor attempts to submit those already-read valid tasks before
+returning the original reader error. This preserves the accepted-work and
+error-priority behaviour of the single-task path. A final partial batch is
+also submitted at EOF.
+
 ## 5. Result semantics
 
 | Field | Meaning |
 |---|---|
 | `lines_read` | Number of input lines consumed by the reader, including malformed lines. |
-| `records_accepted` | Sequential mode: valid tasks accepted for callback processing. Parallel mode: successful worker-pool submissions. |
+| `records_accepted` | Sequential mode: valid tasks accepted for callback processing. Parallel modes: number of individual tasks successfully transferred to the worker pool, including tasks accepted as part of a batch. |
 | `records_processed` | Number of callbacks that returned normally. |
 | `invalid_records` | Number of malformed records skipped by the reader. |
 | `aggregate_stats.records_processed` | Number of callbacks successfully recorded by the statistics module. On a successful run, this equals `records_processed`. |
@@ -166,5 +204,8 @@ M6.3.6 validates the sequential and parallel processor paths with a generated
 input containing 4,096 distinct service names. M6.4 adds service error ranking
 as a post-processing operation over the result-owned service table; the ranking
 is performed by the statistics module after the processor has completed and is
-not part of the record-processing hot path. JSON output remains future work;
-systematic benchmarking is tracked under M8.
+not part of the record-processing hot path. M8.5.4 adds a separate
+batch-enabled processor entry point while retaining the original sequential
+and single-task parallel APIs. Benchmarking batch sizes is the next M8 task;
+no performance improvement is claimed until those measurements are complete.
+JSON output remains future work.
