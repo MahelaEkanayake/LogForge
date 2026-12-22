@@ -37,6 +37,7 @@ TSAN_FLAGS = -O1 -fsanitize=thread -fno-omit-frame-pointer
 TEST_BINARIES = \
     $(TEST_DIR)/test_log_parser \
     $(TEST_DIR)/test_log_task \
+    $(TEST_DIR)/test_log_task_pool \
     $(TEST_DIR)/test_log_reader \
     $(TEST_DIR)/test_task_queue \
     $(TEST_DIR)/test_task_queue_concurrent \
@@ -53,6 +54,7 @@ TEST_BINARIES = \
 SANITIZER_BINARIES = \
     $(TEST_DIR)/test_log_parser_san \
     $(TEST_DIR)/test_log_task_san \
+    $(TEST_DIR)/test_log_task_pool_san \
     $(TEST_DIR)/test_log_reader_san \
     $(TEST_DIR)/test_task_queue_san \
     $(TEST_DIR)/test_task_queue_concurrent_san \
@@ -67,6 +69,7 @@ SANITIZER_BINARIES = \
     $(TEST_DIR)/test_high_cardinality_san
 
 TSAN_BINARIES = \
+    $(TEST_DIR)/test_log_task_pool_tsan \
     $(TEST_DIR)/test_task_queue_concurrent_tsan \
     $(TEST_DIR)/test_worker_pool_tsan \
     $(TEST_DIR)/test_worker_pool_advanced_tsan \
@@ -96,6 +99,9 @@ $(TEST_DIR)/test_log_parser: src/log_parser.c tests/test_log_parser.c $(HEADERS)
 
 $(TEST_DIR)/test_log_task: src/log_parser.c src/log_task.c tests/test_log_task.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -o $@
+
+$(TEST_DIR)/test_log_task_pool: src/log_parser.c src/log_task.c src/log_task_pool.c tests/test_log_task_pool.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=realloc -o $@
 
 $(TEST_DIR)/test_log_reader: src/log_parser.c src/log_task.c src/log_reader.c tests/test_log_reader.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=getline -o $@
@@ -141,6 +147,9 @@ $(TEST_DIR)/test_log_parser_san: src/log_parser.c tests/test_log_parser.c $(HEAD
 $(TEST_DIR)/test_log_task_san: src/log_parser.c src/log_task.c tests/test_log_task.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -o $@
 
+$(TEST_DIR)/test_log_task_pool_san: src/log_parser.c src/log_task.c src/log_task_pool.c tests/test_log_task_pool.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=realloc -o $@
+
 $(TEST_DIR)/test_log_reader_san: src/log_parser.c src/log_task.c src/log_reader.c tests/test_log_reader.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=getline -o $@
 
@@ -178,6 +187,9 @@ $(TEST_DIR)/test_log_service_table_san: src/log_stats.c tests/test_log_service_t
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(SANITIZER_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=malloc -Wl,--wrap=calloc -o $@
 
 # ThreadSanitizer binaries (kept separate from ASan/UBSan).
+$(TEST_DIR)/test_log_task_pool_tsan: src/log_parser.c src/log_task.c src/log_task_pool.c tests/test_log_task_pool.c $(HEADERS) | $(TEST_DIR)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -Wl,--wrap=realloc -o $@
+
 $(TEST_DIR)/test_task_queue_concurrent_tsan: src/log_parser.c src/log_task.c src/task_queue.c tests/test_task_queue_concurrent.c $(HEADERS) | $(TEST_DIR)
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TSAN_FLAGS) $(THREAD_FLAGS) $(filter %.c,$^) -o $@
 
@@ -208,6 +220,9 @@ test: $(TARGET) $(TEST_BINARIES) test-benchmark-generator
 	@echo
 	@echo "========== TASK TESTS =========="
 	@./$(TEST_DIR)/test_log_task
+	@echo
+	@echo "========== REUSABLE TASK POOL TESTS =========="
+	@./$(TEST_DIR)/test_log_task_pool
 	@echo
 	@echo "========== READER TESTS =========="
 	@./$(TEST_DIR)/test_log_reader
@@ -279,6 +294,9 @@ test-sanitize: $(SANITIZER_BINARIES) $(SANITIZED_TARGET)
 	@echo "========== TASK SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_task_san
 	@echo
+	@echo "========== REUSABLE TASK POOL SANITIZER TESTS =========="
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_task_pool_san
+	@echo
 	@echo "========== READER SANITIZER TESTS =========="
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./$(TEST_DIR)/test_log_reader_san
 	@echo
@@ -321,6 +339,9 @@ test-sanitize: $(SANITIZER_BINARIES) $(SANITIZED_TARGET)
 	@echo "All sanitizer tests passed."
 
 test-tsan: $(TSAN_BINARIES) $(TSAN_TARGET)
+	@echo "========== THREADSANITIZER REUSABLE TASK POOL TEST =========="
+	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_log_task_pool_tsan
+	@echo
 	@echo "========== THREADSANITIZER CONCURRENT QUEUE TEST =========="
 	@TSAN_OPTIONS=halt_on_error=1 ./$(TEST_DIR)/test_task_queue_concurrent_tsan
 	@echo

@@ -237,7 +237,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 | M5 | Sequential and parallel processing engine, ownership, error-path regression, and CLI | Completed and tested |
 | M6 | Per-worker severity and per-service statistics, aggregation, high-cardinality validation, and top error-prone service ranking | Completed (M6.1–M6.4) |
 | M7 | Debugging, reliability, and sanitizer coverage | Continuous throughout |
-| M8 | Benchmarking, batch optimization, worker-side parsing, and performance analysis | In progress (M8.1–M8.5.7.3) |
+| M8 | Benchmarking, batch optimization, worker-side parsing, and memory allocation optimization | In progress (M8.1–M8.5.8.5) |
 | M9 | Release workflow and complete engineering documentation | Planned |
 
 ## Engineering workflow
@@ -252,4 +252,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/single-task parallel processor, batch-enabled parallel processor, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output remains future work. M8.5.5 and M8.5.6 establish batch-size and worker-scaling baselines. M8.5.7.1 adds raw tasks and deferred parsing, and M8.5.7.2 adds worker-side parsing while preserving existing processor APIs. M8.5.7.3 adds a benchmark comparison between producer-side and worker-side parsing; performance conclusions are pending user-machine measurements.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/single-task parallel processor, batch-enabled parallel processor, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output remains future work. M8.5.5 and M8.5.6 establish batch-size and worker-scaling baselines. M8.5.7.1 adds raw tasks and deferred parsing, and M8.5.7.2 adds worker-side parsing while preserving existing processor APIs. M8.5.7.3 adds a benchmark comparison between producer-side and worker-side parsing. M8.5.8.2 combines task metadata and its copied input in one allocation. M8.5.8.5 adds a standalone bounded reusable task pool with retained per-slot input buffers; it is tested independently and is not yet connected to worker-pool or processor ownership.

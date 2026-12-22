@@ -128,3 +128,14 @@ allocation fails, no task is returned. If parsing fails after allocation,
 - The trailing task buffer is sized to the input string; the reader does not impose a maximum-record policy.
 - Raw task construction and deferred parsing are integrated into the separate worker-side parsing processor API; the existing parsed-task APIs remain available.
 - Queue ownership, cancellation, and shutdown behaviour are defined by the queue and worker-pool designs.
+
+
+## 11. Standalone reusable task pool (M8.5.8.5)
+
+`log_task_pool_t` is a separate allocation strategy under development. It owns
+a fixed array of task slots and retains each slot's dynamically sized input
+buffer across uses. A pooled task is embedded in the pool and therefore must
+be returned with `log_task_pool_release_batch()`; it must not be passed to
+`destroy_log_task()`. The pool is currently standalone and is not used by the
+reader, worker pool, or processor. See [the task pool design](task_pool.md) for
+its separate ownership lifecycle and synchronization rules.

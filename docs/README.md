@@ -15,6 +15,7 @@
 - [Command-line interface design](design/cli.md)
 - [Benchmark methodology — M8/M8.5.7.3](design/benchmark_methodology.md)
 - [Parallel parsing architecture — M8.5.7](design/parallel_parsing.md)
+- [Reusable task pool design — M8.5.8.5](design/task_pool.md)
 
 ## Testing
 
@@ -26,6 +27,7 @@
 - [M8.5.4 batch-enabled processor test plan](testing/batched_processor_test_plan.md)
 - [Benchmark harness, batch matrix, and worker-parsing test plan](testing/benchmark_test_plan.md)
 - [M8.5.7 parallel parsing test plan](testing/parallel_parsing_test_plan.md)
+- [M8.5.8.5 reusable task pool test plan](testing/task_pool_test_plan.md)
 - [CLI integration test plan](testing/cli_test_plan.md)
 - [High-cardinality statistics test plan — M6.3.6](testing/high_cardinality_test_plan.md)
 - [Service error ranking test plan — M6.4](testing/service_ranking_test_plan.md)
@@ -39,3 +41,5 @@
 - [ADR-005: POSIX worker pool built on the bounded task queue](decisions/ADR-005-worker-pool.md)
 
 M8.5.2 adds blocking batch insertion and removal to the bounded queue. M8.5.3 integrates worker-side batch removal and producer-side batch submission into the worker pool while retaining the original single-task APIs. M8.5.4 integrates producer-side batch collection and submission through `log_processor_run_parallel_batched()` while retaining the original sequential and single-task parallel APIs. M8.5.5 adds benchmark-harness support for sequential, legacy single-task parallel, and batch-enabled parallel processing, plus a repeatable batch-size matrix for sizes 1, 8, 16, 32, and 64. The experiment determines whether batching improves end-to-end performance; correctness tests alone do not establish a speedup. M8.5.7 begins a separate raw-task and deferred-parsing path while preserving the existing parsed-task APIs. M8.5.7.1 adds independently owned raw tasks and `log_reader_next_raw()`. M8.5.7.2 adds `log_processor_run_parallel_batched_parsing()`, which submits raw batches and parses each task on its owning worker; invalid records are counted atomically and skipped before callbacks and statistics. Performance comparison is a separate follow-up and no speedup is assumed. M8.5.8.2 changes task storage to one contiguous allocation containing task metadata and the copied input buffer, retaining the existing task ownership API while halving task-construction allocator calls. The M3 queue and M4 worker pool are independently tested reusable components. The M5 log processor connects the M2 reader to sequential callback processing and the M4 worker pool for parallel callback processing. M5.4 error-path coverage includes allocation failure at each processor initialization boundary, ownership-preserving submission failures, worker errors, cleanup retries, and deterministic error-precedence regression. M5.5 connects the processor to the application CLI. M6.1 adds checked statistics primitives; M6.2 integrates worker-local severity counters; M6.3 adds worker-owned service tables, post-shutdown service aggregation, result ownership, CLI service summaries, and high-cardinality stress validation (M6.3.6). The dedicated M6.3.6 test processes 4,096 distinct service names plus 128 shared-service records in both sequential and parallel modes. M6.4 adds a read-only ranking API for ERROR-bearing services and a top-five CLI summary, with explicit borrowed-pointer ownership and deterministic tie-breaking. Queue and pool destruction require the caller to ensure that no other thread can still access the object.
+
+M8.5.8.5 adds a standalone bounded reusable task pool with lazy, retained input buffers, blocking batch acquisition, all-or-nothing batch release, and busy-destruction protection. It is not yet integrated with the worker pool or processor; the existing task destruction lifecycle remains in use. The pool is tested independently before any worker-pool ownership changes.
