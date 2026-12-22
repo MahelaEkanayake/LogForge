@@ -8,26 +8,32 @@
 /* Opaque worker-pool implementation. */
 typedef struct worker_pool worker_pool_t;
 
+/* Results returned by worker-pool operations and release callbacks. */
+typedef enum {
+    WORKER_POOL_OK = 0,
+    WORKER_POOL_INVALID_ARGUMENT,
+    WORKER_POOL_NO_MEMORY,
+    WORKER_POOL_NOT_STARTED,
+    WORKER_POOL_ALREADY_STARTED,
+    WORKER_POOL_CLOSED,
+    WORKER_POOL_NOT_SHUTDOWN,
+    WORKER_POOL_THREAD_ERROR,
+    WORKER_POOL_QUEUE_ERROR,
+    WORKER_POOL_SYNC_ERROR,
+    WORKER_POOL_RELEASE_ERROR
+} worker_pool_status_t;
+
 /*
  * Task-processing callback.
  *
  * The pool invokes this function from a worker thread. Multiple workers may
- * invoke the callback concurrently.
+ * invoke the callback concurrently. The callback borrows task for the
+ * duration of the call; it must not free or retain the task pointer.
  *
- * task:
- *   The worker owns this task for the duration of the callback. The worker
- *   destroys the task after the callback returns. The callback must not free
- *   the task or retain its pointer after returning.
- *
- * worker_id:
- *   An identifier unique within this pool, in the range
- *   [0, worker_count).
- *
- * context:
- *   A borrowed pointer supplied to either pool creation function. It may be
- *   NULL and is shared by all workers. The caller must keep the referenced context
- *   valid until worker_pool_shutdown() has completed and all submissions have
- *   returned. The caller must synchronize concurrent access to shared data.
+ * worker_id is unique within the pool in [0, worker_count). context is a
+ * borrowed pointer shared by all workers. The caller must keep it alive until
+ * shutdown has completed and all submissions have returned, and must
+ * synchronize concurrent access to mutable context data.
  *
  * Callbacks must return normally. A callback must not shut down or destroy
  * its own pool. It should not submit work to the same bounded pool: if every
@@ -40,19 +46,25 @@ typedef void (*worker_pool_process_fn)(
     void *context
 );
 
-/* Results returned by worker-pool operations. */
-typedef enum {
-    WORKER_POOL_OK = 0,
-    WORKER_POOL_INVALID_ARGUMENT,
-    WORKER_POOL_NO_MEMORY,
-    WORKER_POOL_NOT_STARTED,
-    WORKER_POOL_ALREADY_STARTED,
-    WORKER_POOL_CLOSED,
-    WORKER_POOL_NOT_SHUTDOWN,
-    WORKER_POOL_THREAD_ERROR,
-    WORKER_POOL_QUEUE_ERROR,
-    WORKER_POOL_SYNC_ERROR
-} worker_pool_status_t;
+/*
+ * Optional task-release callback. It is invoked after a worker has processed
+ * a batch. Multiple workers may invoke it concurrently.
+ *
+ * On WORKER_POOL_OK, the callback has accepted ownership of every task in the
+ * batch. On any non-OK result, it must leave the entire batch unchanged and
+ * ownership remains with the worker pool. The pool retains those pointers and
+ * retries release during shutdown; if a retry still fails, call shutdown
+ * again after the underlying problem has been corrected. The callback must
+ * therefore implement all-or-nothing release semantics. A release callback
+ * must not shut down or destroy its own worker pool.
+ *
+ * context is the same borrowed, shared context supplied at pool creation.
+ */
+typedef worker_pool_status_t (*worker_pool_release_batch_fn)(
+    log_task_t *const *tasks,
+    size_t task_count,
+    void *context
+);
 
 /*
  * Creates a worker pool.
@@ -95,6 +107,36 @@ worker_pool_status_t worker_pool_create_with_batch_size(
 );
 
 /*
+ * Creates a single-task worker pool with a custom batch-release callback.
+ * Existing worker_pool_create() retains its destroy_log_task() behaviour.
+ */
+worker_pool_status_t worker_pool_create_with_release(
+    size_t worker_count,
+    size_t queue_capacity,
+    worker_pool_process_fn process_fn,
+    worker_pool_release_batch_fn release_batch_fn,
+    void *context,
+    worker_pool_t **pool_out
+);
+
+/*
+ * Creates a batch-enabled worker pool with a custom task-release callback.
+ * On successful shutdown, all accepted tasks have been transferred to the
+ * callback. If release fails, shutdown returns the callback's status and
+ * retains task pointers for a later shutdown retry. The callback context must
+ * remain valid until shutdown succeeds and the pool is destroyed.
+ */
+worker_pool_status_t worker_pool_create_with_batch_size_and_release(
+    size_t worker_count,
+    size_t queue_capacity,
+    size_t batch_size,
+    worker_pool_process_fn process_fn,
+    worker_pool_release_batch_fn release_batch_fn,
+    void *context,
+    worker_pool_t **pool_out
+);
+
+/*
  * Starts the worker threads. May be called only once after successful
  * creation. A repeated call, or a call after shutdown, returns
  * WORKER_POOL_ALREADY_STARTED.
@@ -112,10 +154,11 @@ worker_pool_status_t worker_pool_start(worker_pool_t *pool);
  * Submission blocks while the bounded queue is full. If shutdown closes the
  * queue first, submission wakes and returns WORKER_POOL_CLOSED.
  *
- * On success, ownership transfers to the pool; a worker invokes process_fn
- * and destroys the task after the callback returns. On failure, ownership
- * remains with the caller. A NULL task returns INVALID_ARGUMENT; submission
- * before start returns NOT_STARTED.
+ * On success, ownership transfers to the pool. After processing, the task is
+ * destroyed with destroy_log_task() for a legacy pool, or passed to the custom
+ * release callback for a release-enabled pool. On failure, ownership remains
+ * with the caller. A NULL task returns INVALID_ARGUMENT; submission before
+ * start returns NOT_STARTED.
  *
  * After successful submission, the caller must not access or destroy task.
  */

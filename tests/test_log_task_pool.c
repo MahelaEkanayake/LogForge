@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -14,8 +15,22 @@
 
 static atomic_size_t realloc_call_count;
 static atomic_bool fail_next_realloc;
+static atomic_bool fail_next_broadcast;
 
 void *__real_realloc(void *pointer, size_t size);
+int __real_pthread_cond_broadcast(pthread_cond_t *condition);
+
+int __wrap_pthread_cond_broadcast(pthread_cond_t *condition)
+{
+    if (atomic_exchange_explicit(
+            &fail_next_broadcast,
+            false,
+            memory_order_relaxed)) {
+        return EINVAL;
+    }
+
+    return __real_pthread_cond_broadcast(condition);
+}
 
 void *__wrap_realloc(void *pointer, size_t size)
 {
@@ -43,6 +58,11 @@ static size_t realloc_calls(void)
 static void fail_one_realloc(void)
 {
     atomic_store_explicit(&fail_next_realloc, true, memory_order_relaxed);
+}
+
+static void fail_one_broadcast(void)
+{
+    atomic_store_explicit(&fail_next_broadcast, true, memory_order_relaxed);
 }
 
 static void make_long_record(char *buffer, size_t capacity, size_t message_length)
@@ -390,10 +410,37 @@ static void test_concurrent_acquire_prepare_parse_release(void)
     printf("[PASS] Concurrent acquire, prepare, parse and release stress\n");
 }
 
+
+static void test_release_broadcast_failure_preserves_ownership(void)
+{
+    log_task_pool_t *pool = NULL;
+    assert(log_task_pool_create(1U, &pool) == LOG_TASK_POOL_OK);
+
+    log_task_t *tasks[1] = {NULL};
+    size_t acquired_count = 0U;
+    assert(log_task_pool_acquire_batch(pool, 1U, tasks, &acquired_count) ==
+           LOG_TASK_POOL_OK);
+    assert(acquired_count == 1U);
+
+    fail_one_broadcast();
+    assert(log_task_pool_release_batch(pool, tasks, 1U) ==
+           LOG_TASK_POOL_SYNC_ERROR);
+
+    /* The failed release did not return the slot to the free list. */
+    assert(log_task_pool_destroy(pool) == LOG_TASK_POOL_BUSY);
+
+    /* Retrying the same batch is safe because ownership never changed. */
+    assert(log_task_pool_release_batch(pool, tasks, 1U) == LOG_TASK_POOL_OK);
+    assert(log_task_pool_destroy(pool) == LOG_TASK_POOL_OK);
+
+    puts("[PASS] Release broadcast failure preserves task ownership for retry");
+}
+
 int main(void)
 {
     atomic_init(&realloc_call_count, 0U);
     atomic_init(&fail_next_realloc, false);
+    atomic_init(&fail_next_broadcast, false);
 
     test_invalid_arguments_and_capacity();
     test_partial_batch_acquisition_and_atomic_release();
@@ -401,6 +448,7 @@ int main(void)
     test_input_buffer_reuse_growth_and_failure();
     test_blocking_acquisition_wakes_after_release();
     test_concurrent_acquire_prepare_parse_release();
+    test_release_broadcast_failure_preserves_ownership();
 
     puts("All task pool tests passed.");
     return 0;

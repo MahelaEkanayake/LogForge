@@ -60,8 +60,13 @@ immediately with up to `max_count` currently free slots. It does not wait to
 fill the requested batch. This avoids batch-fill latency and is consistent
 with the queue's partial-progress batch operations.
 
-Batch release returns all validated slots under one mutex acquisition and
-broadcasts to waiters, because several slots may become available together.
+Batch release validates all task identities before changing ownership. It
+broadcasts to waiters while still holding the pool mutex, then commits all slot
+state changes before unlocking. A broadcast error therefore returns before any
+slot is made free; an unlock error after commit is treated as a fatal
+synchronization failure rather than returning an ambiguous ownership result.
+This all-or-nothing result contract allows a worker-pool release callback to
+retry a failed batch safely.
 
 ## 5. Buffer preparation and reuse
 

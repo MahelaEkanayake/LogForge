@@ -131,7 +131,7 @@ M3 provides a standalone bounded FIFO queue of `log_task_t *` values:
 - Explicit ownership transfer: successful push transfers a task to the queue; successful pop transfers it to the consumer.
 - Queue destruction that releases tasks still owned by the queue, after all threads using it have terminated.
 
-The queue is tested as an independent component and is used internally by the M4 worker pool. The application uses the queue indirectly through the worker pool and M5 processing engine rather than calling the queue API directly.
+The queue is tested as an independent component and is used internally by the M4 worker pool. The application uses the queue indirectly through the worker pool and M5 processing engine rather than calling the queue API directly. M8.5.8.6 adds optional worker-pool task-release callbacks so pooled task objects can be recycled without changing the legacy destruction path.
 
 ### M4 — POSIX worker thread pool
 
@@ -141,12 +141,12 @@ M4 provides a fixed-size worker pool built on the M3 bounded queue:
 - A configurable worker count and bounded queue capacity.
 - Stable per-worker argument records and worker IDs in the range `[0, worker_count)`.
 - Blocking task submission when the queue is full, with queue closure waking blocked submitters.
-- Explicit task ownership: successful submission transfers ownership to the pool; each worker destroys its task after the callback returns.
+- Explicit task ownership: successful submission transfers ownership to the pool; legacy workers destroy tasks after processing, while release-enabled workers transfer completed batches through a caller-supplied release callback.
 - Graceful shutdown that closes the queue, drains accepted tasks, and joins created workers.
 - Startup rollback when `pthread_create()` fails, including cleanup after partial worker creation.
 - A shared callback context whose lifetime and synchronization remain the caller's responsibility.
 
-The callback borrows the task pointer and must not free or retain it after returning. Callbacks must not shut down their own pool or submit recursively to the same bounded pool. Pool lifecycle operations (`start`, `shutdown`, and `destroy`) must be externally serialized. Before destruction, the application must ensure that all outstanding submissions have returned.
+The processing callback borrows the task pointer and must not free or retain it after returning. Optional release-enabled constructors accept an all-or-nothing batch-release callback for reusable task pools; failed releases remain owned by the worker pool and are retried during shutdown. Both callbacks may run concurrently and must synchronize shared context data. Callbacks must not shut down their own pool or submit recursively to the same bounded pool. Pool lifecycle operations (`start`, `shutdown`, and `destroy`) must be externally serialized. Before destruction, the application must ensure that all outstanding submissions have returned and all custom releases have succeeded.
 
 ### M5 — Sequential and parallel processing engine with CLI
 
@@ -209,6 +209,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 - [Log reader design](docs/design/log_reader.md)
 - [Bounded task queue design](docs/design/task_queue.md)
 - [Worker pool design](docs/design/worker_pool.md)
+- [Worker pool custom task release design](docs/design/worker_pool_release.md)
 - [Log processor design](docs/design/log_processor.md)
 - [Per-worker statistics design](docs/design/log_stats.md)
 - [Service error ranking design — M6.4](docs/design/service_ranking.md)
@@ -216,7 +217,7 @@ Build products and test executables are placed under `build/`, which is ignored 
 - [M1 test plan](docs/testing/m1_test_plan.md)
 - [M2 test plan](docs/testing/m2_test_plan.md)
 - [M3 task queue test plan](docs/testing/task_queue_test_plan.md)
-- [M4 worker pool test plan](docs/testing/worker_pool_test_plan.md)
+- [M4/M8.5.8.6 worker-pool test plan](docs/testing/worker_pool_test_plan.md)
 - [M5 log processor test plan](docs/testing/log_processor_test_plan.md)
 - [CLI integration test plan](docs/testing/cli_test_plan.md)
 - [Service error ranking test plan — M6.4](docs/testing/service_ranking_test_plan.md)
@@ -252,4 +253,4 @@ Each milestone follows this cycle:
 6. Review the complete change set.
 7. Commit the tested milestone with a descriptive Git message.
 
-Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/single-task parallel processor, batch-enabled parallel processor, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output remains future work. M8.5.5 and M8.5.6 establish batch-size and worker-scaling baselines. M8.5.7.1 adds raw tasks and deferred parsing, and M8.5.7.2 adds worker-side parsing while preserving existing processor APIs. M8.5.7.3 adds a benchmark comparison between producer-side and worker-side parsing. M8.5.8.2 combines task metadata and its copied input in one allocation. M8.5.8.5 adds a standalone bounded reusable task pool with retained per-slot input buffers; it is tested independently and is not yet connected to worker-pool or processor ownership.
+Documentation describes the implementation that exists today. The bounded queue, worker pool, sequential/single-task parallel processor, batch-enabled parallel processor, command-line application, per-worker severity aggregation, per-service aggregation, result ownership, CLI service summaries, the M6.3.6 high-cardinality regression, and M6.4 top error-prone service ranking are implemented and tested. JSON output remains future work. M8.5.5 and M8.5.6 establish batch-size and worker-scaling baselines. M8.5.7.1 adds raw tasks and deferred parsing, and M8.5.7.2 adds worker-side parsing while preserving existing processor APIs. M8.5.7.3 adds a benchmark comparison between producer-side and worker-side parsing. M8.5.8.2 combines task metadata and its copied input in one allocation. M8.5.8.5 adds a bounded reusable task pool with retained per-slot input buffers. M8.5.8.6 adds custom worker-pool batch-release callbacks, shutdown retries and queued-task recovery for pooled ownership. The reusable task pool is not yet integrated into the main log processor, and no end-to-end speedup is claimed.

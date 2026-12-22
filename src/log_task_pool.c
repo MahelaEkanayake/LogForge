@@ -247,6 +247,18 @@ log_task_pool_status_t log_task_pool_release_batch(
         }
     }
 
+    /*
+     * Wake waiters before changing ownership. They cannot reacquire the
+     * mutex until the complete release transaction below has committed.
+     * If broadcast fails, no task has yet returned to the free list.
+     */
+    if (pthread_cond_broadcast(&pool->available) != 0) {
+        if (pthread_mutex_unlock(&pool->mutex) != 0) {
+            abort();
+        }
+        return LOG_TASK_POOL_SYNC_ERROR;
+    }
+
     for (size_t i = 0U; i < task_count; i++) {
         size_t slot_index = find_slot_index(pool, tasks[i]);
         log_task_pool_slot_t *slot = &pool->slots[slot_index];
@@ -260,11 +272,9 @@ log_task_pool_status_t log_task_pool_release_batch(
 
     pool->outstanding_count -= task_count;
 
-    int broadcast_status = pthread_cond_broadcast(&pool->available);
-    int unlock_status = pthread_mutex_unlock(&pool->mutex);
-
-    if (broadcast_status != 0 || unlock_status != 0) {
-        return LOG_TASK_POOL_SYNC_ERROR;
+    /* An unlock failure after commit cannot be returned without ambiguity. */
+    if (pthread_mutex_unlock(&pool->mutex) != 0) {
+        abort();
     }
 
     return LOG_TASK_POOL_OK;

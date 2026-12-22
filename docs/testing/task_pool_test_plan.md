@@ -2,8 +2,10 @@
 
 ## 1. Purpose
 
-Validate the standalone reusable task pool before integrating it with the
-worker pool or processor. The test executable is `tests/test_log_task_pool.c`.
+Validate the reusable task pool independently and establish the all-or-nothing
+release contract required by the M8.5.8.6 worker-pool release callback. The main
+processor integration remains a later milestone. The test executable is
+`tests/test_log_task_pool.c`.
 
 ## 2. Build targets
 
@@ -14,7 +16,9 @@ worker pool or processor. The test executable is `tests/test_log_task_pool.c`.
 | `build/tests/test_log_task_pool_tsan` | ThreadSanitizer for concurrent acquisition, preparation, parsing and release. |
 
 The test binary wraps `realloc()` to count buffer growth and inject one
-allocation failure without adding test hooks to the production API.
+allocation failure, and wraps `pthread_cond_broadcast()` to verify a release
+synchronization failure leaves task ownership unchanged. These wrappers avoid
+adding test hooks to the production API.
 
 ## 3. Functional coverage
 
@@ -36,6 +40,9 @@ allocation failure without adding test hooks to the production API.
   released.
 - Stress concurrent acquire, input preparation, parsing, and release from
   multiple threads.
+- Inject a condition-variable broadcast failure during batch release; verify
+  the pool still reports an outstanding task, then retry the same batch and
+  destroy the pool successfully.
 
 ## 4. Ownership rules under test
 
@@ -50,5 +57,5 @@ allocation failure without adding test hooks to the production API.
 ## 5. Verification
 
 The task-pool tests are included in `make test`, `make test-sanitize`, and
-`make test-tsan`. The integration benchmark is intentionally deferred until a
-later milestone adds pool-aware worker release and processor submission.
+`make test-tsan`. Worker release-interface tests are in `tests/test_worker_pool_release.c`.
+End-to-end processor integration and benchmarking remain deferred.

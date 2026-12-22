@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-This plan records the verification performed for the M4 worker-pool implementation and its M8.5.3 batch extension. It covers normal lifecycle behavior, task ownership, concurrent execution, shutdown, and selected failure paths.
+This plan records verification for the M4 worker-pool implementation, its M8.5.3 batch extension, and the M8.5.8.6 custom task-release interface. It covers normal lifecycle behavior, task ownership, concurrent execution, shutdown, release retries, and selected failure paths.
 
 ## 2. Test programs
 
@@ -11,6 +11,7 @@ This plan records the verification performed for the M4 worker-pool implementati
 | `tests/test_worker_pool.c` | API validation, ownership, multiple workers, worker IDs, graceful drain, idle shutdown, and never-started shutdown. |
 | `tests/test_worker_pool_advanced.c` | Shutdown of a blocked producer and rollback after injected `pthread_create()` failures. |
 | `tests/test_worker_pool_batch.c` | Batch API validation, partial ownership transfer, concurrent worker participation and shutdown draining. |
+| `tests/test_worker_pool_release.c` | Custom release callback, reusable task-pool integration, all-or-nothing failure retry, queued-task recovery and single-task custom release. |
 
 The advanced test uses GNU linker wrapping (`-Wl,--wrap`) for `pthread_create()` and `pthread_cond_wait()`. This injects deterministic thread-creation failures and observes the producer entering the full-queue wait without adding test-only hooks to the production API.
 
@@ -63,6 +64,7 @@ The advanced test uses GNU linker wrapping (`-Wl,--wrap`) for `pthread_create()`
 - Submit enough work to a three-worker batch-enabled pool and use a callback barrier to verify all workers participate.
 - Verify shutdown drains all accepted batched work before returning.
 
+
 ### 3.6 Partial thread-creation failure
 
 Use the linker wrapper to force `pthread_create()` to return `EAGAIN`:
@@ -71,6 +73,24 @@ Use the linker wrapper to force `pthread_create()` to return `EAGAIN`:
 - Fail on the second create call: one worker has been created; startup closes the queue and joins that worker.
 - Verify shutdown can be called after startup rollback.
 - Verify the pool cannot be restarted and can be destroyed after cleanup.
+
+### 3.7 Custom task release (M8.5.8.6)
+
+- Verify the legacy constructors continue to destroy independently allocated
+  tasks through `destroy_log_task()`.
+- Configure `worker_pool_create_with_batch_size_and_release()` with a task-pool
+  release adapter and verify processed batches return to the reusable pool.
+- Reacquire the complete task-pool capacity after shutdown to prove task slots
+  were returned and remain reusable.
+- Configure a release adapter to fail twice without changing ownership.
+- Verify the first shutdown reports the release error and destruction is
+  rejected while tasks remain pending.
+- Retry shutdown after the release adapter recovers; verify the worker-held
+  failed batch and accepted tasks still in the closed queue are returned to
+  the task pool.
+- Verify `worker_pool_create_with_release()` preserves the single-task queue
+  path while using the custom release callback.
+
 
 ## 4. Commands
 
@@ -97,12 +117,14 @@ The reported local run completed successfully:
 | Standard worker-pool tests | PASS |
 | Advanced worker-pool tests | PASS |
 | Batch worker-pool tests | PASS |
+| Custom task-release tests | PASS |
 | AddressSanitizer and leak detection | PASS |
 | UndefinedBehaviorSanitizer | PASS |
 | ThreadSanitizer queue test | PASS |
 | ThreadSanitizer worker-pool tests | PASS |
 | ThreadSanitizer advanced worker-pool tests | PASS |
 | ThreadSanitizer batch worker-pool tests | PASS |
+| ThreadSanitizer custom task-release tests | PASS |
 
 The advanced tests specifically passed for blocked-producer wakeup during shutdown, failure on the first thread creation, and failure after one worker had already been created.
 
@@ -111,4 +133,4 @@ The advanced tests specifically passed for blocked-producer wakeup during shutdo
 - The tests inject thread-creation failures, but do not inject failures from every pthread mutex, condition-variable, or join operation.
 - The callback contract requires normal return; callback cancellation, process termination, and non-local jumps are outside the pool's supported behavior.
 - The GNU linker-wrapping test target is intended for the current GCC/GNU ld Linux environment and may need adaptation on other toolchains.
-- The worker pool is not yet integrated with the log reader or analytics aggregation pipeline.
+- The custom-release worker-pool interface is tested directly with the reusable task pool, but the main log processor is not yet integrated with pooled task acquisition.

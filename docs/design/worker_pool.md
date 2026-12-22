@@ -102,8 +102,9 @@ Task ownership follows the queue's M3 contract.
 | `worker_pool_submit_batch()` accepts N tasks | Ownership of the first N task pointers transfers to the pool; remaining pointers stay caller-owned. |
 | Submission returns an error | Ownership remains with the caller and the accepted count is zero. |
 | Worker successfully pops a batch | Ownership of every returned task transfers from the queue to that worker. |
-| Callback is executing | The worker owns the current task; the callback only borrows its pointer. |
-| Callback returns | The worker calls `destroy_log_task()` and clears that batch-array slot. |
+| Callback is executing | The worker owns the current task; the processing callback only borrows its pointer. |
+| Processing callback returns (legacy pool) | The worker calls `destroy_log_task()` and clears that batch-array slot. |
+| Processing callback returns (release-enabled pool) | The worker passes its dequeued batch to the configured release callback. On success, ownership transfers to the callback's owner. |
 
 The callback must not free a task or retain its pointer after returning. The application must not access or destroy a task after successful submission. Batch inputs must contain non-NULL, distinct task pointers. The implementation validates non-NULL entries before queue insertion; pointer uniqueness is a caller precondition.
 
@@ -130,3 +131,19 @@ Lifecycle operations (`worker_pool_start()`, `worker_pool_shutdown()`, and `work
 ## 10. Scope boundaries
 
 The worker pool is a reusable execution mechanism. It does not yet implement log analytics, per-worker statistics, aggregation, file-reader integration, or command-line configuration. Those belong to later LogForge milestones.
+
+## 11. Custom task release (M8.5.8.6)
+
+The legacy constructors continue to destroy tasks with `destroy_log_task()`.
+Release-enabled constructors accept a `worker_pool_release_batch_fn` and pass
+completed worker batches to that callback. This supports tasks embedded in the
+reusable task pool without invalid frees.
+
+The release callback is thread-safe by contract and must be all-or-nothing: on
+error it leaves every task in the batch unchanged. A failed batch remains
+owned by the worker pool and is retried during shutdown. After workers join,
+shutdown also routes any tasks left in the closed queue through the custom
+release callback. A repeated `worker_pool_shutdown()` retries pending batches
+if necessary. Destruction is rejected while custom-release tasks remain
+pending. See [worker pool custom task release](worker_pool_release.md) for the
+full ownership contract and recovery design.
